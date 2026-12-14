@@ -59,7 +59,7 @@ spec:
           # binds loopback only: every agent stays NotReady forever.
           # Keep this tag identical to the sidecar image in
           # deploy/deployment.yaml — scripts/test-manifests.cjs enforces it.
-          image: quay.io/xsgordon/openshift-console-crypto-plugin-tls-prober:v0.2.10
+          image: quay.io/xsgordon/openshift-console-crypto-plugin-tls-prober:v0.2.11
           imagePullPolicy: IfNotPresent
           command: ["python3", "/opt/prober/prober.py", "--node-agent"]
           env:

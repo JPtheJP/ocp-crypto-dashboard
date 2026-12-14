@@ -36,7 +36,7 @@ spec:
           # Prebuilt public images on Quay; to deploy from source instead,
           # build with the repo Containerfiles and push to a registry you
           # control, then update this and the tls-prober reference.
-          image: quay.io/xsgordon/openshift-console-crypto-plugin:v0.2.10
+          image: quay.io/xsgordon/openshift-console-crypto-plugin:v0.2.11
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 9443
@@ -61,7 +61,7 @@ spec:
               subPath: nginx.conf
               readOnly: true
         - name: tls-prober
-          image: quay.io/xsgordon/openshift-console-crypto-plugin-tls-prober:v0.2.10
+          image: quay.io/xsgordon/openshift-console-crypto-plugin-tls-prober:v0.2.11
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
