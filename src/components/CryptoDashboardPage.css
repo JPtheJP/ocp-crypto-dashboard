@@ -13,3 +13,8 @@
   margin-top: var(--pf-t--global--spacer--sm);
   color: var(--pf-t--global--color--200);
 }
+
+/* Space between the detail tab strip and the selected tab's card. */
+.crypto-dashboard__tab-body {
+  padding-top: var(--pf-t--global--spacer--md);
+}

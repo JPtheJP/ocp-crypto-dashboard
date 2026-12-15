@@ -247,6 +247,17 @@ A grouped view of nodes by their effective crypto policy:
 └─────────────────────────────────────────┘
 ```
 
+#### Detail tabs
+
+The two long detail views — the live scan and the certificate inventory —
+are tabs placed directly under the crypto policy distribution, with the
+recommendations after them. Stacked, the two tables pushed the
+recommendations a long scroll down on any cluster of real size. Each tab
+title carries a count (endpoints probed, certificates) and the live-scan
+tab a spinner while a scan runs, so progress is visible from the other
+tab. Panels mount on first selection and stay mounted; the hooks live in
+the page, so polling does not depend on which tab is open.
+
 #### Certificate Inventory
 
 Lists TLS secrets with parsed certificate metadata:
