@@ -18,7 +18,7 @@ export interface Recommendation {
 }
 
 /** The Edit TLS profile deep link — rendered as an anchor by the UI. */
-export const EDIT_TLS_PROFILE_HREF = '/k8s/cluster/apiservers.config.openshift.io/cluster/yaml';
+export const EDIT_TLS_PROFILE_HREF = '/k8s/cluster/config.openshift.io~v1~APIServer/cluster/yaml';
 
 export function deriveRecommendations(
   state: CryptoDashboardState,

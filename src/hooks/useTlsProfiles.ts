@@ -108,6 +108,30 @@ export function useTlsProfiles(): {
 
   const components: ComponentCryptoStatus[] = [];
 
+  // --- Effective profile for objects that do not set their own ---
+  // An IngressController or KubeletConfig without tlsSecurityProfile, and
+  // etcd (which has no profile field), follow the cluster APIServer profile
+  // when it is set (`oc explain` on 4.22; observed live: etcd rejected
+  // TLS 1.2 once the APIServer profile became Modern). Only when the
+  // APIServer profile is unset too does the platform default apply.
+  const apiProfile = (apiServer as APIServerResource | undefined)?.spec?.tlsSecurityProfile;
+  const apiProfileType = apiProfile?.type as ComponentCryptoStatus['tlsProfile'] | undefined;
+  const inherited = apiProfileType
+    ? {
+        ...resolveTlsVersions(apiProfile, defaultProfile),
+        tlsProfile: apiProfileType,
+        tlsProfileSource: 'apiserver' as const,
+        note: `Follows the APIServer profile (${apiProfileType})`,
+      }
+    : {
+        ...resolveTlsVersions(undefined, defaultProfile),
+        tlsProfile: undefined,
+        tlsProfileSource: 'platform' as const,
+        note: versionUnknown
+          ? 'Platform default profile unknown (ClusterVersion unreadable)'
+          : `Using platform default profile (${defaultProfile})`,
+      };
+
   // --- Build API server status ---
   if (apiServer) {
     const profile = (apiServer as APIServerResource).spec?.tlsSecurityProfile;
@@ -141,6 +165,7 @@ export function useTlsProfiles(): {
       tlsMinVersion: minVersion,
       tlsMaxVersion: maxVersion,
       tlsProfile: (profile?.type as ComponentCryptoStatus['tlsProfile']) ?? undefined,
+      tlsProfileSource: profile?.type ? 'explicit' : 'platform',
       cipherSuites: ciphers,
       mlKemAvailable: mlKem.available,
       mlKemEnabled: mlKem.enabled,
@@ -157,7 +182,10 @@ export function useTlsProfiles(): {
   if (ingressControllers && Array.isArray(ingressControllers)) {
     for (const ic of ingressControllers) {
       const profile = ic.spec?.tlsSecurityProfile;
-      const { minVersion, maxVersion } = resolveTlsVersions(profile, defaultProfile);
+      const own = Boolean(profile?.type);
+      const { minVersion, maxVersion } = own
+        ? resolveTlsVersions(profile, defaultProfile)
+        : { minVersion: inherited.minVersion, maxVersion: inherited.maxVersion };
       const ciphers = profile?.custom?.ciphers ?? [];
       const mlKem = detectMlKemInCipherConfig(ciphers);
       const name = ic.metadata?.name ?? 'unknown';
@@ -173,18 +201,17 @@ export function useTlsProfiles(): {
         },
         tlsMinVersion: minVersion,
         tlsMaxVersion: maxVersion,
-        tlsProfile: (profile?.type as ComponentCryptoStatus['tlsProfile']) ?? undefined,
+        tlsProfile: own
+          ? (profile?.type as ComponentCryptoStatus['tlsProfile'])
+          : inherited.tlsProfile,
+        tlsProfileSource: own ? 'explicit' : inherited.tlsProfileSource,
         cipherSuites: ciphers,
         mlKemAvailable: mlKem.available,
         mlKemEnabled: mlKem.enabled,
         mlDsaAvailable: false,
         mlDsaEnabled: false,
         pqReadiness: mlKem.enabled ? 'partial' : 'not-ready',
-        notes: profile?.type
-          ? `TLS profile: ${profile.type}`
-          : versionUnknown
-        ? 'Platform default profile unknown (ClusterVersion unreadable)'
-        : `Using platform default profile (${defaultProfile})`,
+        notes: own ? `TLS profile: ${profile?.type}` : inherited.note,
       });
     }
   }
@@ -196,7 +223,10 @@ export function useTlsProfiles(): {
         | { tlsSecurityProfile?: { type?: string; custom?: { ciphers?: string[]; minTLSVersion?: string } } }
         | undefined;
       const profile = spec?.tlsSecurityProfile;
-      const { minVersion, maxVersion } = resolveTlsVersions(profile, defaultProfile);
+      const own = Boolean(profile?.type);
+      const { minVersion, maxVersion } = own
+        ? resolveTlsVersions(profile, defaultProfile)
+        : { minVersion: inherited.minVersion, maxVersion: inherited.maxVersion };
       const ciphers = profile?.custom?.ciphers ?? [];
       const mlKem = detectMlKemInCipherConfig(ciphers);
       const name = kc.metadata?.name ?? 'unknown';
@@ -211,25 +241,28 @@ export function useTlsProfiles(): {
         },
         tlsMinVersion: minVersion,
         tlsMaxVersion: maxVersion,
-        tlsProfile: (profile?.type as ComponentCryptoStatus['tlsProfile']) ?? undefined,
+        tlsProfile: own
+          ? (profile?.type as ComponentCryptoStatus['tlsProfile'])
+          : inherited.tlsProfile,
+        tlsProfileSource: own ? 'explicit' : inherited.tlsProfileSource,
         cipherSuites: ciphers,
         mlKemAvailable: mlKem.available,
         mlKemEnabled: mlKem.enabled,
         mlDsaAvailable: false,
         mlDsaEnabled: false,
         pqReadiness: mlKem.enabled ? 'partial' : 'not-ready',
+        ...(own ? {} : { notes: inherited.note }),
       });
     }
   }
 
   // --- Build etcd status ---
-  // The etcd operator exposes no TLS profile knob in the API; the effective
-  // versions follow the platform default for the OCP version. Validated live
-  // on 5.0.3: the etcd listener rejects TLS 1.2 and negotiates
-  // X25519MLKEM768 on TLS 1.3.
+  // The etcd operator has no TLS profile field: etcd follows the APIServer
+  // profile when it is set, else the platform default for the OCP version.
+  // Validated live: on 4.22 etcd rejected TLS 1.2 after the APIServer
+  // profile became Modern; on 5.0.3 (unset, Modern default) it rejects
+  // TLS 1.2 and negotiates X25519MLKEM768 on TLS 1.3.
   if (etcd) {
-    const etcdMin = defaultProfile === undefined ? 'Unknown' : defaultProfile === 'Modern' ? 'TLS1.3' : 'TLS1.2';
-    const etcdMax = 'TLS1.3';
     components.push({
       name: 'etcd',
       component: 'etcd',
@@ -238,17 +271,21 @@ export function useTlsProfiles(): {
         name: 'cluster',
         apiVersion: 'operator.openshift.io/v1',
       },
-      tlsMinVersion: etcdMin,
-      tlsMaxVersion: etcdMax,
+      tlsMinVersion: inherited.minVersion,
+      tlsMaxVersion: inherited.maxVersion,
+      tlsProfile: inherited.tlsProfile,
+      tlsProfileSource: inherited.tlsProfileSource,
       cipherSuites: [],
       mlKemAvailable: false,
       mlKemEnabled: false,
       mlDsaAvailable: false,
       mlDsaEnabled: false,
       pqReadiness: 'not-ready',
-      notes: versionUnknown
-      ? 'etcd TLS is managed by the etcd operator; platform default unknown (ClusterVersion unreadable)'
-      : `etcd TLS is managed by the etcd operator; follows the platform default profile (${defaultProfile}) for this OpenShift version`,
+      notes: apiProfileType
+        ? `etcd TLS is managed by the etcd operator; follows the APIServer profile (${apiProfileType})`
+        : versionUnknown
+        ? 'etcd TLS is managed by the etcd operator; platform default unknown (ClusterVersion unreadable)'
+        : `etcd TLS is managed by the etcd operator; follows the platform default profile (${defaultProfile}) for this OpenShift version`,
     });
   }
 

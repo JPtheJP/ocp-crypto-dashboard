@@ -56,6 +56,12 @@ export interface ComponentCryptoStatus {
   tlsMaxVersion: TlsVersion;
   /** Named TLS profile, if applicable. */
   tlsProfile?: TlsProfileType;
+  /**
+   * Where tlsProfile comes from: set on this object ('explicit'), inherited
+   * from the cluster APIServer profile ('apiserver'), or the platform
+   * default for the OpenShift version ('platform', tlsProfile unset).
+   */
+  tlsProfileSource?: 'explicit' | 'apiserver' | 'platform';
   /** Cipher suites configured (may be empty if using a named profile). */
   cipherSuites: string[];
   /** Whether any configured cipher suite / key-exchange group supports ML-KEM. */

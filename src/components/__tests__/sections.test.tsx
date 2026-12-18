@@ -304,19 +304,23 @@ describe('component table', () => {
     expect(screen.getAllByText('No').length).toBe(7);
   });
 
-  it('profile column shows inherited / Custom / platform default provenance', () => {
+  it('profile column shows the profile name and where it comes from', () => {
     render(
       <ComponentTable
         components={[
-          component({ name: 'API Server', tlsProfile: 'Modern' }),
-          component({ name: 'Custom Ing', component: 'ingress', tlsProfile: 'Custom' }),
-          component({ name: 'Unset Ing', component: 'ingress' }),
+          component({ name: 'API Server', tlsProfile: 'Modern', tlsProfileSource: 'explicit' }),
+          component({ name: 'Custom Ing', component: 'ingress', tlsProfile: 'Custom', tlsProfileSource: 'explicit' }),
+          component({ name: 'Kubelet: x', component: 'kubelet', tlsProfile: 'Intermediate', tlsProfileSource: 'apiserver' }),
+          component({ name: 'Unset Ing', component: 'ingress', tlsProfileSource: 'platform' }),
         ]}
       />,
     );
-    expect(screen.getByText('inherited')).toBeTruthy();
+    // An explicitly set named profile shows its name, never "inherited".
+    expect(screen.getByText('Modern')).toBeTruthy();
     expect(screen.getByText('Custom')).toBeTruthy();
+    expect(screen.getByText('inherited: Intermediate')).toBeTruthy();
     expect(screen.getByText('platform default')).toBeTruthy();
+    expect(screen.queryByText('inherited')).toBeNull();
   });
 
   it('Configured on column deep-links to the CR YAML per component kind', () => {
@@ -346,10 +350,10 @@ describe('component table', () => {
       .getAllByRole('link')
       .map((link) => link.getAttribute('href'));
     expect(hrefs).toContain(
-      '/k8s/cluster/apiservers.config.openshift.io/cluster/yaml',
+      '/k8s/cluster/config.openshift.io~v1~APIServer/cluster/yaml',
     );
     expect(hrefs).toContain(
-      '/k8s/ns/openshift-ingress-operator/ingresscontrollers.operator.openshift.io/default/yaml',
+      '/k8s/ns/openshift-ingress-operator/operator.openshift.io~v1~IngressController/default/yaml',
     );
   });
 });

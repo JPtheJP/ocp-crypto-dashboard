@@ -23,6 +23,7 @@ import type {
   ComponentCryptoStatus,
   ReadinessStatus,
 } from '@/models/types';
+import { consoleYamlHref } from '@/utils/consoleLinks';
 
 interface ComponentTableProps {
   components: ComponentCryptoStatus[];
@@ -49,13 +50,22 @@ function boolBadge(value: boolean, trueLabel = 'Yes', falseLabel = 'No'): React.
   );
 }
 
-/** Inherited named profile / Custom / platform-default provenance badge. */
-function profileBadge(profile: ComponentCryptoStatus['tlsProfile']): React.ReactNode {
+/**
+ * Profile name and where it comes from: set on the object itself, inherited
+ * from the cluster APIServer profile, or the platform default.
+ */
+function profileBadge(
+  profile: ComponentCryptoStatus['tlsProfile'],
+  source: ComponentCryptoStatus['tlsProfileSource'],
+): React.ReactNode {
+  if (profile && source === 'apiserver') {
+    return <Label variant="outline">inherited: {profile}</Label>;
+  }
   if (profile === 'Custom') {
     return <Label color="blue">Custom</Label>;
   }
   if (profile) {
-    return <Label color="grey">inherited</Label>;
+    return <Label color="grey">{profile}</Label>;
   }
   return (
     <span
@@ -67,23 +77,6 @@ function profileBadge(profile: ComponentCryptoStatus['tlsProfile']): React.React
       platform default
     </span>
   );
-}
-
-/** Deep-link to the CR YAML page backing this component. */
-function configuredOnHref(resourceRef: ComponentCryptoStatus['resourceRef']): string | undefined {
-  if (!resourceRef) return undefined;
-  switch (resourceRef.kind) {
-    case 'APIServer':
-      return '/k8s/cluster/apiservers.config.openshift.io/cluster/yaml';
-    case 'IngressController':
-      return `/k8s/ns/openshift-ingress-operator/ingresscontrollers.operator.openshift.io/${resourceRef.name}/yaml`;
-    case 'KubeletConfig':
-      return `/k8s/cluster/kubeletconfigs.machineconfiguration.openshift.io/${resourceRef.name}/yaml`;
-    case 'Etcd':
-      return '/k8s/cluster/etcds.operator.openshift.io/cluster/yaml';
-    default:
-      return undefined;
-  }
 }
 
 export const ComponentTable: React.FC<ComponentTableProps> = ({ components }) => {
@@ -114,7 +107,7 @@ export const ComponentTable: React.FC<ComponentTableProps> = ({ components }) =>
       </Thead>
       <Tbody>
         {components.map((comp) => {
-          const href = configuredOnHref(comp.resourceRef);
+          const href = consoleYamlHref(comp.resourceRef);
           return (
             <Tr key={`${comp.component}-${comp.name}`}>
               <Td dataLabel={columnNames.name}>
@@ -132,7 +125,7 @@ export const ComponentTable: React.FC<ComponentTableProps> = ({ components }) =>
               </Td>
               <Td dataLabel={columnNames.tlsMin}>{comp.tlsMinVersion}</Td>
               <Td dataLabel={columnNames.tlsMax}>{comp.tlsMaxVersion}</Td>
-              <Td dataLabel={columnNames.profile}>{profileBadge(comp.tlsProfile)}</Td>
+              <Td dataLabel={columnNames.profile}>{profileBadge(comp.tlsProfile, comp.tlsProfileSource)}</Td>
               <Td dataLabel={columnNames.configuredOn}>
                 {href ? <a href={href}>view YAML</a> : '—'}
               </Td>
