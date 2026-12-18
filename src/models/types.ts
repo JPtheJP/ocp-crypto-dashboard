@@ -247,6 +247,12 @@ export interface CryptoDashboardState {
   certificates: CertificateInfo[];
   /** Node crypto policy map. */
   nodePolicies: NodeCryptoPolicy[];
+  /**
+   * APIServer spec.tlsAdherence: the configured value, null when the
+   * field is omitted (platform default applies), undefined when the
+   * APIServer resource could not be read.
+   */
+  tlsAdherence?: string | null;
   /** Aggregate TLS readiness. */
   tlsReadiness: ReadinessStatus;
   /** Aggregate ML-KEM readiness. */

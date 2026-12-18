@@ -24,6 +24,7 @@ import { SignatureCard } from '../StatusCards/SignatureCard';
 import { FipsCard } from '../StatusCards/FipsCard';
 import { OperatorsCard } from '../StatusCards/OperatorsCard';
 import { ComponentTable } from '../ComponentTable/ComponentTable';
+import { TlsEnforcementSummary } from '../TlsEnforcement/TlsEnforcementSummary';
 import { CryptoPolicySection } from '../CryptoPolicy/CryptoPolicySection';
 import { CertificateInventory } from '../Certificates/CertificateInventory';
 import { LiveProbeSection } from '../LiveProbe/LiveProbeSection';
@@ -351,6 +352,37 @@ describe('component table', () => {
     expect(hrefs).toContain(
       '/k8s/ns/openshift-ingress-operator/ingresscontrollers.operator.openshift.io/default/yaml',
     );
+  });
+});
+
+describe('TLS enforcement summary', () => {
+  const surfaces = [
+    component({ name: 'API Server', component: 'apiserver', tlsMinVersion: 'TLS1.3' }),
+    component({ name: 'Ingress: default', component: 'ingress', tlsMinVersion: 'TLS1.2' }),
+    component({ name: 'Kubelet', component: 'kubelet', tlsMinVersion: 'TLS1.3' }),
+  ];
+
+  it('always shows the TLS adherence entry, including when the field is not set', () => {
+    render(<TlsEnforcementSummary components={surfaces} tlsAdherence={null} />);
+    expect(screen.getByText('TLS adherence')).toBeTruthy();
+    expect(
+      screen.getByText('Not set (platform default: LegacyAdheringComponentsOnly)'),
+    ).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'APIServer spec.tlsAdherence' })).toBeTruthy();
+  });
+
+  it('shows the configured value and the per-surface TLS floor', () => {
+    render(
+      <TlsEnforcementSummary components={surfaces} tlsAdherence="StrictAllComponents" />,
+    );
+    expect(screen.getByText('StrictAllComponents')).toBeTruthy();
+    expect(screen.getAllByText('TLS 1.3 only').length).toBe(2);
+    expect(screen.getByText('Minimum TLS1.2')).toBeTruthy();
+  });
+
+  it('unreadable APIServer -> Unknown, never a guessed default', () => {
+    render(<TlsEnforcementSummary components={[]} tlsAdherence={undefined} />);
+    expect(screen.getByText('Unknown (APIServer not readable)')).toBeTruthy();
   });
 });
 

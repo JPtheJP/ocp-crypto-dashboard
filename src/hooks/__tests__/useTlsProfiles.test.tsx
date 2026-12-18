@@ -195,4 +195,66 @@ describe('useTlsProfiles component construction', () => {
     expect(byName['API Server'].mlKemAvailable).toBe(false);
     expect(byName['API Server'].notes).toBe('TLS profile: Custom');
   });
+
+  it('tlsAdherence is reported as value / null (omitted) / undefined (APIServer unreadable)', () => {
+    const base = {
+      ClusterVersion: { status: { desired: { version: '5.1.0' } } },
+      IngressController: [],
+      KubeletConfig: [],
+      Etcd: { metadata: {} },
+    };
+    setFixtures({ ...base, APIServer: { spec: { tlsAdherence: 'StrictAllComponents' } } });
+    expect(renderHook(() => useTlsProfiles()).result.current.tlsAdherence).toBe(
+      'StrictAllComponents',
+    );
+    setFixtures({ ...base, APIServer: { spec: {} } });
+    expect(renderHook(() => useTlsProfiles()).result.current.tlsAdherence).toBeNull();
+    setFixtures(base);
+    expect(renderHook(() => useTlsProfiles()).result.current.tlsAdherence).toBeUndefined();
+  });
+
+  it('ingress minimum comes from status.tlsProfile (what the operator applied) when present', () => {
+    setFixtures({
+      ClusterVersion: { status: { desired: { version: '5.1.0' } } },
+      APIServer: { spec: {} },
+      IngressController: [
+        {
+          metadata: { name: 'default' },
+          spec: {},
+          status: { tlsProfile: { minTLSVersion: 'VersionTLS12' } },
+        },
+      ],
+      KubeletConfig: [],
+      Etcd: { metadata: {} },
+    });
+    const { result } = renderHook(() => useTlsProfiles());
+    const ic = result.current.components.find((c) => c.name === 'Ingress: default');
+    expect(ic?.tlsMinVersion).toBe('TLS1.2');
+  });
+
+  it('kubelet inherits the API server profile unless a KubeletConfig sets its own', () => {
+    const base = {
+      ClusterVersion: { status: { desired: { version: '5.1.0' } } },
+      APIServer: { spec: { tlsSecurityProfile: { type: 'Intermediate' } } },
+      IngressController: [],
+      Etcd: { metadata: {} },
+    };
+    // A KubeletConfig without a TLS profile does not change kubelet TLS.
+    setFixtures({ ...base, KubeletConfig: [{ metadata: { name: 'max-pods' }, spec: {} }] });
+    let rows = renderHook(() => useTlsProfiles()).result.current.components.filter(
+      (c) => c.component === 'kubelet',
+    );
+    expect(rows.map((r) => [r.name, r.tlsMinVersion])).toEqual([['Kubelet', 'TLS1.2']]);
+
+    setFixtures({
+      ...base,
+      KubeletConfig: [
+        { metadata: { name: 'strict' }, spec: { tlsSecurityProfile: { type: 'Modern' } } },
+      ],
+    });
+    rows = renderHook(() => useTlsProfiles()).result.current.components.filter(
+      (c) => c.component === 'kubelet',
+    );
+    expect(rows.map((r) => [r.name, r.tlsMinVersion])).toEqual([['Kubelet: strict', 'TLS1.3']]);
+  });
 });

@@ -16,6 +16,7 @@ import { applyMlKemInference } from '@/utils/pqDetection';
 export function useClusterCryptoConfig(): CryptoDashboardState {
   const {
     components: rawComponents,
+    tlsAdherence,
     loaded: tlsLoaded,
     error: tlsError,
   } = useTlsProfiles();
@@ -58,6 +59,7 @@ export function useClusterCryptoConfig(): CryptoDashboardState {
     components,
     certificates,
     nodePolicies,
+    tlsAdherence,
     tlsReadiness: readiness.tlsReadiness,
     mlKemReadiness: readiness.mlKemReadiness,
     mlDsaReadiness: readiness.mlDsaReadiness,

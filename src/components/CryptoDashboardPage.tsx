@@ -38,6 +38,7 @@ import { CryptoPolicySection } from './CryptoPolicy/CryptoPolicySection';
 import { CertificateInventory } from './Certificates/CertificateInventory';
 import { LiveProbeSection } from './LiveProbe/LiveProbeSection';
 import { Recommendations } from './Recommendations/Recommendations';
+import { TlsEnforcementSummary } from './TlsEnforcement/TlsEnforcementSummary';
 
 import './CryptoDashboardPage.css';
 
@@ -82,7 +83,12 @@ const CryptoDashboardPage: React.FC = () => {
     ? new Set(probe.data?.results.map((r) => r.namespace)).size
     : null;
 
-  const recommendations = deriveRecommendations(state, probeSummary);
+  const recommendations = deriveRecommendations(
+    state,
+    probeSummary,
+    undefined,
+    probe.data?.results,
+  );
 
   return (
     // No <Page> wrapper: the console host already renders the Page chrome
@@ -152,6 +158,11 @@ const CryptoDashboardPage: React.FC = () => {
           Component Configuration{' '}
           <DataSourceTag kind="available-today" />
         </Title>
+        <TlsEnforcementSummary
+          components={state.components}
+          tlsAdherence={state.tlsAdherence}
+          probeResults={probe.data?.results}
+        />
         <ComponentTable components={state.components} />
       </PageSection>
 
