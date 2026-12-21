@@ -181,6 +181,9 @@ describe('status cards', () => {
     render(<FipsCard summary={fipsSummary()} />);
     expect(screen.getByText('FIPS mode: not detected')).toBeTruthy();
     expect(screen.getByText(/SecP256r1MLKEM768 \/ SecP384r1MLKEM1024/)).toBeTruthy();
+    expect(screen.getByText(/not supported in FIPS/)).toBeTruthy();
+    // FIPS state unknown: warn that ML-KEM readiness ignores FIPS mode.
+    expect(screen.getByText(/does not account for FIPS mode/)).toBeTruthy();
     expect(screen.getByText(/No signal: node agent not deployed/)).toBeTruthy();
     expect(screen.queryByText(/disabled/)).toBeNull();
   });
@@ -217,6 +220,24 @@ describe('status cards', () => {
     );
     expect(screen.getByText('FIPS mode: disabled')).toBeTruthy();
     expect(screen.getByText(/on in 0 of 2 nodes .* 1 node not reporting/)).toBeTruthy();
+    // The silent node could be FIPS, so the readiness caveat stays.
+    expect(screen.getByText(/does not account for FIPS mode/)).toBeTruthy();
+  });
+
+  it('FipsCard drops the readiness caveat only when every node reports FIPS off', () => {
+    render(
+      <FipsCard
+        summary={fipsSummary({
+          source: 'observed',
+          state: 'disabled',
+          totalNodes: 2,
+          reportingNodes: 2,
+          enabledNodes: 0,
+        })}
+      />,
+    );
+    expect(screen.queryByText(/does not account for FIPS mode/)).toBeNull();
+    expect(screen.getByText(/not supported in FIPS/)).toBeTruthy();
   });
 
   it('FipsCard configured fallback says so and is tagged derivable', () => {
