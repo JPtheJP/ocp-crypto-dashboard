@@ -258,6 +258,8 @@ Highlights (full analysis in
 
 - [RFE-10263](https://issues.redhat.com/browse/RFE-10263) — the product
   request this prototype validates
+- [docs/EXTENDING.md](docs/EXTENDING.md) — adding tabs to the dashboard from
+  another console plugin
 - [docs/DESIGN.md](docs/DESIGN.md) — architecture, detection model, known
   limitations, phased history
 

@@ -20,7 +20,6 @@ import {
   GridItem,
   Spinner,
   Alert,
-  Badge,
   Divider,
   Tab,
   Tabs,
@@ -44,46 +43,32 @@ import { CryptoPolicySection } from './CryptoPolicy/CryptoPolicySection';
 import { CertificateInventory } from './Certificates/CertificateInventory';
 import { LiveProbeSection } from './LiveProbe/LiveProbeSection';
 import { Recommendations } from './Recommendations/Recommendations';
+import { TabLabel } from './TabLabel';
+import { ContributedBoundary, ContributedTabBody } from './ContributedTab';
+import { useDetailTabs } from '@/hooks/useDetailTabs';
 import { TlsEnforcementSummary } from './TlsEnforcement/TlsEnforcementSummary';
 
 import './CryptoDashboardPage.css';
 
-/**
- * Tab title that says what the tab holds without opening it: a count
- * once there is data, and a spinner while its scan runs.
- */
-const TabLabel: React.FC<{
-  text: string;
-  count: number | null;
-  countLabel: string;
-  busy?: boolean;
-}> = ({ text, count, countLabel, busy = false }) => (
-  <TabTitleText>
-    {text}
-    {count !== null && (
-      <>
-        {' '}
-        <Badge isRead screenReaderText={countLabel}>
-          {count}
-        </Badge>
-      </>
-    )}
-    {busy && (
-      <>
-        {' '}
-        <Spinner size="sm" isInline aria-label={`${text}: scan running`} />
-      </>
-    )}
-  </TabTitleText>
-);
-
-type DetailTab = 'live' | 'certificates';
 
 const CryptoDashboardPage: React.FC = () => {
-  const [activeTab, setActiveTab] = React.useState<DetailTab>('live');
+  const [activeTab, setActiveTab] = React.useState<string>('live');
   const state = useClusterCryptoConfig();
   const probe = useTlsProbe();
   const fips = useFipsStatus();
+  // Tabs contributed by other console plugins (src/extensions/detailTab.ts).
+  const contributedTabs = useDetailTabs();
+
+  // A contributed tab can go away while it is selected (its plugin was
+  // disabled, or the feature flag it requires turned off): fall back to
+  // the first built-in tab instead of showing an empty panel.
+  const activeTabKnown =
+    activeTab === 'live' ||
+    activeTab === 'certificates' ||
+    contributedTabs.some((t) => t.id === activeTab);
+  React.useEffect(() => {
+    if (!activeTabKnown) setActiveTab('live');
+  }, [activeTabKnown]);
 
   if (!state.loaded) {
     return (
@@ -220,13 +205,15 @@ const CryptoDashboardPage: React.FC = () => {
           mounted, so switching back does not lose table state. */}
       <PageSection>
         <Tabs
-          activeKey={activeTab}
-          onSelect={(_event, key) => setActiveTab(key as DetailTab)}
+          activeKey={activeTabKnown ? activeTab : 'live'}
+          onSelect={(_event, key) => setActiveTab(String(key))}
           aria-label="Cryptography detail views"
           mountOnEnter
         >
-          {/* Live TLS liveness scan (prober sidecar) */}
+          {[
+          /* Live TLS liveness scan (prober sidecar) */
           <Tab
+            key="live"
             eventKey="live"
             title={
               <TabLabel
@@ -245,9 +232,10 @@ const CryptoDashboardPage: React.FC = () => {
                 rescan={probe.rescan}
               />
             </div>
-          </Tab>
-          {/* Certificate inventory (derivable) */}
+          </Tab>,
+          /* Certificate inventory (derivable) */
           <Tab
+            key="certificates"
             eventKey="certificates"
             title={
               <TabLabel
@@ -263,7 +251,34 @@ const CryptoDashboardPage: React.FC = () => {
                 sourceTag="derivable"
               />
             </div>
-          </Tab>
+          </Tab>,
+          /* Tabs contributed by other plugins, after the built-in ones */
+          ...contributedTabs.map((tab) => (
+            <Tab
+              key={tab.id}
+              eventKey={tab.id}
+              title={
+                tab.Label ? (
+                  <ContributedBoundary
+                    fallback={<TabTitleText>{tab.name}</TabTitleText>}
+                  >
+                    <tab.Label name={tab.name} TabLabel={TabLabel} />
+                  </ContributedBoundary>
+                ) : (
+                  <TabTitleText>{tab.name}</TabTitleText>
+                )
+              }
+            >
+              <div className="crypto-dashboard__tab-body">
+                <ContributedTabBody
+                  name={tab.name}
+                  pluginName={tab.pluginName}
+                  Component={tab.Component}
+                />
+              </div>
+            </Tab>
+          )),
+          ]}
         </Tabs>
       </PageSection>
 
