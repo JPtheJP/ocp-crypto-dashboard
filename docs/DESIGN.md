@@ -262,6 +262,10 @@ tab a spinner while a scan runs, so progress is visible from the other
 tab. Panels mount on first selection and stay mounted; the hooks live in
 the page, so polling does not depend on which tab is open.
 
+Other console plugins can contribute further tabs after the built-in ones
+through the `crypto-dashboard.detail-tab` extension type; the contract and
+its guarantees are in [EXTENDING.md](EXTENDING.md).
+
 #### Certificate Inventory
 
 Lists TLS secrets with parsed certificate metadata:
