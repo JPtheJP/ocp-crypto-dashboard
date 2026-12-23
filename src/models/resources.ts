@@ -142,4 +142,15 @@ export interface IngressControllerResource extends K8sResourceCommon {
       };
     };
   };
+  status?: {
+    /**
+     * The TLS settings the ingress operator has resolved and put in
+     * effect for this controller — the actual floor, whatever the spec
+     * (set, unset, or inherited from the APIServer) says.
+     */
+    tlsProfile?: {
+      ciphers?: string[];
+      minTLSVersion?: string;
+    };
+  };
 }

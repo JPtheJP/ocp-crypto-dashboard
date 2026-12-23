@@ -24,6 +24,7 @@ import {
 import type { APIServerResource, IngressControllerResource } from '@/models/resources';
 import {
   resolveTlsVersions,
+  parseTlsVersion,
   parseOcpMajor,
   defaultTlsProfileForOcp,
 } from '@/utils/tlsProfiles';
@@ -39,6 +40,8 @@ interface ClusterVersionResource extends K8sResourceCommon {
 
 export function useTlsProfiles(): {
   components: ComponentCryptoStatus[];
+  /** APIServer spec.tlsAdherence: value, null = omitted, undefined = unreadable. */
+  tlsAdherence?: string | null;
   loaded: boolean;
   error?: string;
 } {
@@ -107,6 +110,7 @@ export function useTlsProfiles(): {
   const error = errors.length > 0 ? errors.map(String).join('; ') : undefined;
 
   const components: ComponentCryptoStatus[] = [];
+  let tlsAdherence: string | null | undefined;
 
   // --- Effective profile for objects that do not set their own ---
   // An IngressController or KubeletConfig without tlsSecurityProfile, and
@@ -147,6 +151,9 @@ export function useTlsProfiles(): {
     // tlsAdherence feature gate (5.x): 'LegacyAdheringComponentsOnly' |
     // 'StrictAllComponents'. Absent on most clusters — shape-guarded.
     const adherence = (apiServer as APIServerResource).spec?.tlsAdherence;
+    // null = readable but omitted; the summary entry then shows the
+    // platform default instead of staying silent.
+    tlsAdherence = adherence ? adherence : null;
 
     const baseNote = profile?.type
       ? `TLS profile: ${profile.type}`
@@ -183,9 +190,17 @@ export function useTlsProfiles(): {
     for (const ic of ingressControllers) {
       const profile = ic.spec?.tlsSecurityProfile;
       const own = Boolean(profile?.type);
-      const { minVersion, maxVersion } = own
+      const resolved = own
         ? resolveTlsVersions(profile, defaultProfile)
         : { minVersion: inherited.minVersion, maxVersion: inherited.maxVersion };
+      // status.tlsProfile is what the ingress operator actually applied;
+      // prefer it over anything inferred from the spec.
+      const effectiveMin = parseTlsVersion(ic.status?.tlsProfile?.minTLSVersion);
+      const minVersion = effectiveMin !== 'Unknown' ? effectiveMin : resolved.minVersion;
+      const maxVersion =
+        effectiveMin !== 'Unknown' && resolved.maxVersion === 'Unknown'
+          ? 'TLS1.3'
+          : resolved.maxVersion;
       const ciphers = profile?.custom?.ciphers ?? [];
       const mlKem = detectMlKemInCipherConfig(ciphers);
       const name = ic.metadata?.name ?? 'unknown';
@@ -217,16 +232,18 @@ export function useTlsProfiles(): {
   }
 
   // --- Build kubelet config statuses ---
+  let kubeletProfileSet = false;
   if (kubeletConfigs && Array.isArray(kubeletConfigs)) {
     for (const kc of kubeletConfigs) {
       const spec = (kc as Record<string, unknown>).spec as
         | { tlsSecurityProfile?: { type?: string; custom?: { ciphers?: string[]; minTLSVersion?: string } } }
         | undefined;
+      // A KubeletConfig without its own tlsSecurityProfile does not
+      // change kubelet TLS; it is covered by the inherited row below.
+      if (!spec?.tlsSecurityProfile?.type) continue;
+      kubeletProfileSet = true;
       const profile = spec?.tlsSecurityProfile;
-      const own = Boolean(profile?.type);
-      const { minVersion, maxVersion } = own
-        ? resolveTlsVersions(profile, defaultProfile)
-        : { minVersion: inherited.minVersion, maxVersion: inherited.maxVersion };
+      const { minVersion, maxVersion } = resolveTlsVersions(profile, defaultProfile);
       const ciphers = profile?.custom?.ciphers ?? [];
       const mlKem = detectMlKemInCipherConfig(ciphers);
       const name = kc.metadata?.name ?? 'unknown';
@@ -241,19 +258,44 @@ export function useTlsProfiles(): {
         },
         tlsMinVersion: minVersion,
         tlsMaxVersion: maxVersion,
-        tlsProfile: own
-          ? (profile?.type as ComponentCryptoStatus['tlsProfile'])
-          : inherited.tlsProfile,
-        tlsProfileSource: own ? 'explicit' : inherited.tlsProfileSource,
+        tlsProfile: profile?.type as ComponentCryptoStatus['tlsProfile'],
+        tlsProfileSource: 'explicit',
         cipherSuites: ciphers,
         mlKemAvailable: mlKem.available,
         mlKemEnabled: mlKem.enabled,
         mlDsaAvailable: false,
         mlDsaEnabled: false,
         pqReadiness: mlKem.enabled ? 'partial' : 'not-ready',
-        ...(own ? {} : { notes: inherited.note }),
       });
     }
+  }
+
+  // Kubelet without a KubeletConfig TLS profile: it falls back to the
+  // APIServer profile (KubeletConfig.spec.tlsSecurityProfile: "when
+  // omitted ... defaults to apiservers.config.openshift.io/cluster").
+  // Without this row the kubelet — a centrally configured TLS surface —
+  // would be invisible on most clusters.
+  if (apiServer && !kubeletProfileSet) {
+    components.push({
+      name: 'Kubelet',
+      component: 'kubelet',
+      resourceRef: {
+        kind: 'APIServer',
+        name: 'cluster',
+        apiVersion: 'config.openshift.io/v1',
+      },
+      tlsMinVersion: inherited.minVersion,
+      tlsMaxVersion: inherited.maxVersion,
+      tlsProfile: inherited.tlsProfile,
+      tlsProfileSource: inherited.tlsProfileSource,
+      cipherSuites: apiProfile?.custom?.ciphers ?? [],
+      mlKemAvailable: false,
+      mlKemEnabled: false,
+      mlDsaAvailable: false,
+      mlDsaEnabled: false,
+      pqReadiness: 'not-ready',
+      notes: 'No KubeletConfig sets a TLS profile; kubelet inherits the API server profile',
+    });
   }
 
   // --- Build etcd status ---
@@ -289,5 +331,5 @@ export function useTlsProfiles(): {
     });
   }
 
-  return { components, loaded, error };
+  return { components, tlsAdherence, loaded, error };
 }

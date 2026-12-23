@@ -39,6 +39,12 @@ The corresponding product request is filed as
   MachineConfig's `spec.fips` as the fallback (configured); a node where
   the two disagree is named. Missing data reads as *not detected*, never
   as *disabled*
+- **TLS enforcement** — whether TLS 1.3 is the floor on the API server,
+  each ingress controller and the kubelet (a live handshake against that
+  surface wins over the configured value), and the APIServer
+  `spec.tlsAdherence` value, shown also when it is not set.
+  Recommendations follow these values, so advice already applied is not
+  repeated
 - **Certificate inventory** — certificates from TLS secrets parsed
   in-browser; signature algorithms mapped from OIDs (FIPS 204 OIDs surface
   as raw dotted strings in most X.509 libraries — handled explicitly)
