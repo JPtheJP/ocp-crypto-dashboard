@@ -8,6 +8,16 @@ use, and where certificates still rely on classical signatures (vs ML-DSA)**.
 Built and validated against OpenShift 5.0 (console plugin SDK 4.23.x,
 PatternFly 6, React 18). Apache-2.0 licensed.
 
+> **About this repository.** This is an independently maintained fork of
+> [xsgordon/openshift-console-crypto-plugin](https://github.com/xsgordon/openshift-console-crypto-plugin),
+> taken at v0.2.11 with its full history. On top of that release it carries
+> three changes proposed upstream: tabbed detail views (upstream PR #3), the
+> YAML link fix and effective TLS profile per component (upstream PR #6, by
+> v1k0d3n), and the TLS enforcement summary (upstream PR #7). The manifests
+> in `deploy/` still reference the upstream container images, which do not
+> contain these changes; images built from this repository are not published
+> yet.
+
 ## Why
 
 Post-quantum migration guidance (NIST FIPS 203/204, CNSA 2.0, NSA's
