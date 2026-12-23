@@ -81,11 +81,15 @@ Limits:
 
 - Hosted control planes have no MachineConfig in the guest cluster: only
   the observed signal exists there.
-- The live scan still offers only `X25519MLKEM768`. On a FIPS cluster the
-  approved hybrids are `SecP256r1MLKEM768` / `SecP384r1MLKEM1024`, so PQ
-  verdicts there are likely pessimistic until the prober offers those
-  groups when FIPS is detected (follow-up; not validated on a FIPS
-  cluster).
+- ML-KEM readiness ignores FIPS mode, so on a FIPS cluster it can be
+  optimistic. Red Hat states the OpenShift control plane's ML-KEM key
+  exchange is not supported in FIPS mode
+  (https://access.redhat.com/security/pqc/openshift), and Red Hat's FIPS
+  Go toolchain limits TLS groups to P-256, P-384 and P-521. Where a FIPS
+  component does offer a hybrid, only `SecP256r1MLKEM768` /
+  `SecP384r1MLKEM1024` qualify, and the live scan offers only
+  `X25519MLKEM768`. The FIPS card says so; making the readiness verdict
+  FIPS-aware is a follow-up. Not validated on a FIPS cluster.
 - The effective crypto policy name (`/etc/crypto-policies/state/current`)
   is still inferred, not read: that needs a hostPath mount and therefore a
   custom SCC, deliberately left out of the agent.

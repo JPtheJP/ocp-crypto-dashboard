@@ -97,10 +97,18 @@ export const FipsCard: React.FC<{ summary: FipsSummary }> = ({ summary }) => {
             fontSize: 'var(--pf-t--global--font--size--sm)',
           }}
         >
-          In FIPS mode, hybrid groups use NIST curves
-          (SecP256r1MLKEM768 / SecP384r1MLKEM1024) instead of
-          X25519MLKEM768.
+          FIPS mode limits post-quantum key exchange. Red Hat states the
+          control plane&apos;s ML-KEM key exchange is not supported in FIPS
+          mode. Where a FIPS component does offer a hybrid, it must use a NIST
+          curve (SecP256r1MLKEM768 / SecP384r1MLKEM1024), not X25519MLKEM768.
         </div>
+        {/* Off only when every node reports it off: one silent node could be FIPS. */}
+        {!(summary.state === 'disabled' && summary.reportingNodes === summary.totalNodes) && (
+          <div style={smallText}>
+            ML-KEM readiness on this page does not account for FIPS mode: on a
+            FIPS cluster, confirm by handshake before relying on it.
+          </div>
+        )}
         <div style={smallText}>{provenance(summary)}</div>
       </CardBody>
     </Card>

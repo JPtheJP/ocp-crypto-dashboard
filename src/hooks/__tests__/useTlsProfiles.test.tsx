@@ -41,7 +41,7 @@ describe('useTlsProfiles component construction', () => {
     setFixtures({});
   });
 
-  it('on OCP 5.x, an unset ingress profile resolves to the Modern default', () => {
+  it('on OCP 5.x with the APIServer set to Modern, unset ingress and etcd follow it', () => {
     setFixtures({
       ClusterVersion: { status: { desired: { version: '5.0.3' } } },
       APIServer: { spec: { tlsSecurityProfile: { type: 'Modern' } } },
@@ -64,6 +64,32 @@ describe('useTlsProfiles component construction', () => {
     });
     expect(byName['Ingress: default']).toMatchObject({
       tlsMinVersion: 'TLS1.3',
+      tlsProfile: 'Modern',
+      tlsProfileSource: 'apiserver',
+      notes: 'Follows the APIServer profile (Modern)',
+    });
+    expect(byName['etcd']).toMatchObject({
+      tlsMinVersion: 'TLS1.3',
+      tlsProfileSource: 'apiserver',
+      notes: 'etcd TLS is managed by the etcd operator; follows the APIServer profile (Modern)',
+    });
+  });
+
+  it('on OCP 5.x with nothing set, unset rows use the Modern platform default', () => {
+    setFixtures({
+      ClusterVersion: { status: { desired: { version: '5.0.3' } } },
+      APIServer: { spec: {} },
+      IngressController: [INGRESS_ROW],
+      KubeletConfig: [],
+      Etcd: { metadata: {} },
+    });
+    const { result } = renderHook(() => useTlsProfiles());
+    const byName = Object.fromEntries(
+      result.current.components.map((c) => [c.name, c]),
+    );
+    expect(byName['Ingress: default']).toMatchObject({
+      tlsMinVersion: 'TLS1.3',
+      tlsProfileSource: 'platform',
       notes: 'Using platform default profile (Modern)',
     });
     expect(byName['etcd']).toMatchObject({
@@ -73,10 +99,81 @@ describe('useTlsProfiles component construction', () => {
     });
   });
 
-  it('unreadable ClusterVersion -> Unknown minimums with honest notes (no guessing)', () => {
+  it('4.22 after TLS 1.3 preparation: explicit Modern everywhere, etcd follows the APIServer', () => {
+    setFixtures({
+      ClusterVersion: { status: { desired: { version: '4.22.25' } } },
+      APIServer: { spec: { tlsSecurityProfile: { type: 'Modern', modern: {} } } },
+      IngressController: [
+        { metadata: { name: 'default' }, spec: { tlsSecurityProfile: { type: 'Modern', modern: {} } } },
+      ],
+      KubeletConfig: [
+        { metadata: { name: 'pool-kc' }, spec: { tlsSecurityProfile: { type: 'Modern', modern: {} } } },
+        { metadata: { name: 'no-profile-kc' }, spec: { kubeletConfig: { maxPods: 250 } } },
+      ],
+      Etcd: { metadata: {} },
+    });
+    const { result } = renderHook(() => useTlsProfiles());
+    const byName = Object.fromEntries(
+      result.current.components.map((c) => [c.name, c]),
+    );
+    expect(byName['API Server']).toMatchObject({ tlsMinVersion: 'TLS1.3', tlsProfileSource: 'explicit' });
+    expect(byName['Ingress: default']).toMatchObject({
+      tlsMinVersion: 'TLS1.3', tlsProfile: 'Modern', tlsProfileSource: 'explicit',
+    });
+    expect(byName['Kubelet: pool-kc']).toMatchObject({
+      tlsMinVersion: 'TLS1.3', tlsProfile: 'Modern', tlsProfileSource: 'explicit',
+    });
+    expect(byName['Kubelet: no-profile-kc']).toMatchObject({
+      tlsMinVersion: 'TLS1.3', tlsProfile: 'Modern', tlsProfileSource: 'apiserver',
+      notes: 'Follows the APIServer profile (Modern)',
+    });
+    expect(byName['etcd']).toMatchObject({ tlsMinVersion: 'TLS1.3', tlsProfileSource: 'apiserver' });
+  });
+
+  it('a Custom APIServer profile is inherited with its own minimum', () => {
+    setFixtures({
+      ClusterVersion: { status: { desired: { version: '4.22.25' } } },
+      APIServer: {
+        spec: { tlsSecurityProfile: { type: 'Custom', custom: { minTLSVersion: 'VersionTLS13', ciphers: [] } } },
+      },
+      IngressController: [INGRESS_ROW],
+      KubeletConfig: [],
+      Etcd: { metadata: {} },
+    });
+    const { result } = renderHook(() => useTlsProfiles());
+    const byName = Object.fromEntries(
+      result.current.components.map((c) => [c.name, c]),
+    );
+    expect(byName['Ingress: default']).toMatchObject({
+      tlsMinVersion: 'TLS1.3', tlsProfile: 'Custom', tlsProfileSource: 'apiserver',
+    });
+    expect(byName['etcd']).toMatchObject({ tlsMinVersion: 'TLS1.3' });
+  });
+
+  it('unreadable ClusterVersion, explicit APIServer profile: unset rows follow it (known, not guessed)', () => {
     setFixtures({
       IngressController: [INGRESS_ROW],
       APIServer: { spec: { tlsSecurityProfile: { type: 'Old' } } },
+      KubeletConfig: [],
+      Etcd: { metadata: {} },
+    });
+    const { result } = renderHook(() => useTlsProfiles());
+    const byName = Object.fromEntries(
+      result.current.components.map((c) => [c.name, c]),
+    );
+    // Explicit profiles still resolve (Old = min TLS 1.0) and are inherited.
+    expect(byName['API Server']).toMatchObject({ tlsMinVersion: 'TLS1.0' });
+    expect(byName['Ingress: default']).toMatchObject({
+      tlsMinVersion: 'TLS1.0',
+      notes: 'Follows the APIServer profile (Old)',
+    });
+    expect(byName['etcd']).toMatchObject({ tlsMinVersion: 'TLS1.0' });
+  });
+
+  it('unreadable ClusterVersion -> Unknown minimums with honest notes (no guessing)', () => {
+    setFixtures({
+      IngressController: [INGRESS_ROW],
+      APIServer: { spec: {} },
       KubeletConfig: [],
       Etcd: { metadata: {} },
     });
@@ -85,9 +182,6 @@ describe('useTlsProfiles component construction', () => {
     const byName = Object.fromEntries(
       result.current.components.map((c) => [c.name, c]),
     );
-
-    // Explicit profiles still resolve (Old = min TLS 1.0).
-    expect(byName['API Server']).toMatchObject({ tlsMinVersion: 'TLS1.0' });
 
     // The unset-profile rows must not assert a guessed minimum.
     expect(byName['Ingress: default']).toMatchObject({
