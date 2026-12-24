@@ -25,11 +25,11 @@ const states = (s: RhosoStatus | null) => detectionLevels(s).map((l) => l.state)
 afterEach(cleanup);
 
 describe('detectionLevels', () => {
-  it('level 1 active, agent not deployed, level 3 planned', () => {
+  it('level 1 active, agent and sandbox not installed', () => {
     expect(states(status({ serviceCryptoState: 'absent' }))).toEqual([
       'active',
       'not-enabled',
-      'planned',
+      'not-enabled',
     ]);
   });
 
@@ -63,6 +63,54 @@ describe('detectionLevels', () => {
     expect(none.action).toBeUndefined();
   });
 
+  const inspected = (over: object = {}) => ({
+    source: 'inspected' as const,
+    state: 'complete' as const,
+    collected: 1,
+    images: [],
+    staleImages: 0,
+    pending: 0,
+    failed: 0,
+    ...over,
+  });
+
+  it('level 3 is active when the backend inspects images in its sandbox', () => {
+    const three = detectionLevels(status({ libraries: inspected() }))[2];
+    expect(three.state).toBe('active');
+    expect(three.action).toBeUndefined();
+  });
+
+  it('level 3 does not depend on level 2', () => {
+    expect(states(status({ serviceCryptoState: 'absent', libraries: inspected() }))).toEqual([
+      'active',
+      'not-enabled',
+      'active',
+    ]);
+  });
+
+  it('level 3 says what it is doing while images are inspected', () => {
+    const three = detectionLevels(
+      status({ libraries: inspected({ state: 'inspecting', pending: 4 }) }),
+    )[2];
+    expect(three.state).toBe('active');
+    expect(three.detail).toBe('Inspecting 4 image(s).');
+  });
+
+  it('level 3 needs attention when inspections failed', () => {
+    const three = detectionLevels(status({ libraries: inspected({ failed: 2 }) }))[2];
+    expect(three.state).toBe('problem');
+    expect(three.detail).toContain('2 image(s) could not be inspected');
+  });
+
+  it('an admin-collected inventory is not level 3', () => {
+    const three = detectionLevels(
+      status({ libraries: { source: 'admin', collected: 1, images: [], staleImages: 0 } }),
+    )[2];
+    expect(three.state).toBe('not-enabled');
+    expect(three.detail).toContain('an administrator collected');
+    expect(three.action).toContain('sandbox.yaml');
+  });
+
   it('no level ever claims to enable itself', () => {
     for (const l of detectionLevels(status({ serviceCryptoState: 'absent' }))) {
       expect(l.grants.length).toBeGreaterThan(20);
@@ -86,5 +134,23 @@ describe('DetectionLevels panel', () => {
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('Needs attention')).toBeTruthy();
     expect(screen.getByText('The agent is deployed but did not answer.')).toBeTruthy();
+  });
+
+  it('counts all three when every level is on', () => {
+    render(
+      <DetectionLevels
+        data={status({
+          serviceCryptoState: 'ok',
+          libraries: {
+            source: 'inspected',
+            state: 'complete',
+            collected: 1,
+            images: [],
+            staleImages: 0,
+          },
+        })}
+      />,
+    );
+    expect(screen.getByRole('button', { name: 'Detection levels: 3 of 3 active' })).toBeTruthy();
   });
 });

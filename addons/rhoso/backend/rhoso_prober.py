@@ -19,6 +19,7 @@ Endpoints (behind the add-on's nginx at /probe/):
 Self-test (no network, no cluster):  python3 rhoso_prober.py --selftest
 """
 
+import hashlib
 import http.server
 import json
 import os
@@ -46,6 +47,7 @@ for _candidate in (
 
 from prober import (  # noqa: E402 — after the path setup above
     MIN_RESCAN_COOLDOWN_S,
+    SA_DIR,
     ML_KEM_GROUP,
     SCAN_CONCURRENCY,
     STATE,
@@ -470,6 +472,7 @@ def collect_rhoso_inventory():
         "keystoneApi": [],
         "serviceCrypto": None,
         "serviceCryptoState": "absent",
+        "inspectImages": {},
         "collected": time.time(),
     }
     if not present:
@@ -491,6 +494,11 @@ def collect_rhoso_inventory():
     inventory["certificates"] = certs[:MAX_RHOSO_CERTIFICATES]
     inventory["certificatesState"] = cert_state
 
+    wanted = {}
+    for cp in cps:
+        for image, components in inspectable_images(cp).items():
+            wanted[image] = sorted(set(wanted.get(image, [])) | set(components))
+    inventory["inspectImages"] = wanted
     current_images = [image for cp in cps for image in control_plane_images(cp)]
     for ns in namespaces:
         items, _ = _k8s_list(f"/apis/barbican.openstack.org/v1beta1/namespaces/{ns}/barbicans")
@@ -841,6 +849,369 @@ def rhoso_keystone_summary(keystone):
     }
 
 
+# --- RHOSO image inspection (sandbox namespace) ------------------------------
+#
+# "Did not negotiate ML-KEM" is observed by handshake; WHY needs the
+# OpenSSL version inside each service image. Exec into the service pods
+# would answer it and is far too much power. Instead each image the
+# control plane declares is run ONCE, on its own, in a dedicated empty
+# namespace (no Secrets, no token, no network, restricted pods, a quota)
+# with a fixed command, and the two lines it prints are recorded by image
+# reference. Images are pinned by digest, so a result never goes stale:
+# after a RHOSO update only the new digests are inspected.
+#
+# This is detection level 3. The backend's extra rights are a Role in that
+# namespace only (deploy/sandbox.yaml). Without the namespace this whole
+# part is off; the add-on cannot create it for itself.
+
+INSPECT_NAMESPACE = os.environ.get("INSPECT_NAMESPACE", "crypto-dashboard-rhoso-inspect")
+INSPECT_CONFIGMAP = "image-libraries"
+INSPECT_CONCURRENCY = 2
+INSPECT_TIMEOUT_S = 300  # includes pulling an image the node does not hold
+INSPECT_POLL_S = 2
+MAX_INSPECT_IMAGES = 80
+INSPECT_COMMAND = (
+    "openssl version 2>/dev/null | head -1; echo ---; "
+    "python3 -c 'import cryptography; print(cryptography.__version__)' 2>/dev/null | head -1"
+)
+_RE_OPENSSL_LINE = re.compile(r"^OpenSSL\s+([0-9][0-9A-Za-z.\-]{0,31})")
+
+# Image keys of the control plane status that never run on this cluster
+# (they are deployed to the dataplane nodes) — not worth a pull here.
+_DATAPLANE_IMAGE_KEYS = ("novacompute", "ceilometercompute", "ceilometeripmi")
+# The admin client pod is not a service (and its name would otherwise
+# match Galera's "openstack" prefix).
+_NON_SERVICE_IMAGE_KEYS = ("openstackclient",)
+# Image key prefix -> component, where the name-prefix rule does not apply.
+_IMAGE_KEY_COMPONENTS = (
+    ("mariadb", "Galera"),
+    ("inframemcached", "Memcached"),
+    ("infradnsmasq", "DNS"),
+    ("ksm", "Telemetry"),
+    ("openstacknetworkexporter", "OVN"),
+)
+
+
+def openssl_ml_kem_capable(version):
+    """Can this OpenSSL negotiate ML-KEM hybrid groups? (pure) — they
+    arrived in 3.5. None when the version is unknown."""
+    match = re.match(r"^(\d+)\.(\d+)", version or "")
+    if not match:
+        return None
+    return (int(match.group(1)), int(match.group(2))) >= (3, 5)
+
+
+def _sub_service_enabled(spec, key):
+    """Is the sub-service an image key belongs to switched on? (pure)
+    Only the cases where the control plane declares an image for something
+    that is commonly off; anything else counts as enabled."""
+    telemetry = ((spec.get("telemetry") or {}).get("template")) or {}
+
+    def flag(name):
+        value = telemetry.get(name)
+        return bool(value.get("enabled")) if isinstance(value, dict) else bool(value)
+
+    if key.startswith("aodh"):
+        return flag("autoscaling")
+    if key.startswith("cloudkitty"):
+        return flag("cloudkitty")
+    if key.startswith("ceilometer") or key.startswith("ksm"):
+        return flag("ceilometer")
+    if key.startswith("cinderbackup"):
+        backup = (((spec.get("cinder") or {}).get("template")) or {}).get("cinderBackup") or {}
+        return backup.get("replicas", 1) != 0
+    return True
+
+
+def inspectable_images(cp):
+    """{image: sorted components} for the images of ENABLED services that
+    run on this cluster (pure). Keyed by the control plane's own image
+    list, so no pod or Secret has to be looked at to know what to
+    inspect."""
+    spec = cp.get("spec") or {}
+    enabled = set()
+    for key, value in spec.items():
+        if isinstance(value, dict) and value.get("enabled") is True:
+            enabled.add(_CP_SERVICE_COMPONENTS.get(key) or rhoso_component(key))
+    images = {}
+    for raw_key, value in ((cp.get("status") or {}).get("containerImages") or {}).items():
+        key = re.sub(r"images?$", "", raw_key.lower())
+        if key.startswith(_DATAPLANE_IMAGE_KEYS + _NON_SERVICE_IMAGE_KEYS) or not _sub_service_enabled(spec, key):
+            continue
+        component = next((c for prefix, c in _IMAGE_KEY_COMPONENTS if key.startswith(prefix)), None)
+        component = component or rhoso_component(key)
+        if component == "Other" or component not in enabled:
+            continue
+        refs = [value] if isinstance(value, str) else list((value or {}).values()) if isinstance(value, dict) else []
+        for ref in refs:
+            if isinstance(ref, str) and _RE_AG_IMAGE.match(ref):
+                images.setdefault(ref, set()).add(component)
+    return {image: sorted(components) for image, components in sorted(images.items())[:MAX_INSPECT_IMAGES]}
+
+
+def inspect_pod_name(image):
+    """Deterministic pod name for an image reference (pure)."""
+    return "inspect-" + hashlib.sha256(image.encode()).hexdigest()[:24]
+
+
+def inspect_pod_manifest(image):
+    """The throwaway pod (pure): one container, fixed command, no token,
+    no service links, read-only root, no privileges, small limits."""
+    return {
+        "apiVersion": "v1",
+        "kind": "Pod",
+        "metadata": {
+            "name": inspect_pod_name(image),
+            "namespace": INSPECT_NAMESPACE,
+            "labels": {"app": "crypto-dashboard-rhoso-inspect", "app.kubernetes.io/part-of": "crypto-dashboard"},
+        },
+        "spec": {
+            "restartPolicy": "Never",
+            "automountServiceAccountToken": False,
+            "enableServiceLinks": False,
+            "activeDeadlineSeconds": INSPECT_TIMEOUT_S,
+            "terminationGracePeriodSeconds": 1,
+            "securityContext": {"runAsNonRoot": True, "seccompProfile": {"type": "RuntimeDefault"}},
+            "containers": [
+                {
+                    "name": "inspect",
+                    "image": image,
+                    "imagePullPolicy": "IfNotPresent",
+                    "command": ["/bin/sh", "-c", INSPECT_COMMAND],
+                    "resources": {
+                        "requests": {"cpu": "10m", "memory": "32Mi"},
+                        "limits": {"cpu": "200m", "memory": "192Mi"},
+                    },
+                    "securityContext": {
+                        "allowPrivilegeEscalation": False,
+                        "readOnlyRootFilesystem": True,
+                        "capabilities": {"drop": ["ALL"]},
+                    },
+                }
+            ],
+        },
+    }
+
+
+def parse_inspect_output(text):
+    """Library versions from an inspection pod's log (pure). Only version
+    strings that match strict patterns are kept."""
+    first, _, second = (text or "").partition("---")
+    match = _RE_OPENSSL_LINE.match(first.strip())
+    lines = second.strip().splitlines()
+    crypto = lines[0].strip() if lines else ""
+    return {
+        "openssl": match.group(1) if match else None,
+        "pythonCryptography": crypto if _RE_AG_VERSION.match(crypto) else None,
+    }
+
+
+def validated_inspect_cache(text):
+    """{image: {openssl, pythonCryptography}} from the cache ConfigMap,
+    re-validated (pure): it is cluster state someone else could edit."""
+    try:
+        data = json.loads(text or "{}")
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    cache = {}
+    for image, entry in list(data.items())[:MAX_INSPECT_IMAGES * 2]:
+        if not (isinstance(image, str) and _RE_AG_IMAGE.match(image) and isinstance(entry, dict)):
+            continue
+        when = entry.get("inspected")
+        cache[image] = {
+            "openssl": _v_match(entry.get("openssl"), _RE_AG_VERSION),
+            "pythonCryptography": _v_match(entry.get("pythonCryptography"), _RE_AG_VERSION),
+            "inspected": when if isinstance(when, (int, float)) else None,
+        }
+    return cache
+
+
+class InspectState:
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.available = None  # None = not checked yet
+        self.running = False
+        self.cache = {}
+        self.failed = {}  # image -> short reason, for this prober's lifetime
+        self.pending = 0
+
+
+INSPECT = InspectState()
+_INSPECT_BASE = f"/api/v1/namespaces/{INSPECT_NAMESPACE}"
+
+
+def load_inspect_cache():
+    """Read the cache ConfigMap; also the availability test for the whole
+    feature (no namespace or no Role -> off)."""
+    try:
+        cm = k8s_get(f"{_INSPECT_BASE}/configmaps/{INSPECT_CONFIGMAP}")
+    except Exception as exc:  # noqa: BLE001 — sandbox is optional
+        with INSPECT.lock:
+            first = INSPECT.available is None
+            INSPECT.available = False
+        if first:
+            sys.stderr.write(f"[rhoso-prober] image inspection off: {type(exc).__name__}\n")
+        return None
+    cache = validated_inspect_cache((cm.get("data") or {}).get("libraries.json"))
+    with INSPECT.lock:
+        INSPECT.available = True
+        INSPECT.cache = cache
+    return cm
+
+
+def save_inspect_cache(wanted):
+    """Write the cache back, keeping only images still declared."""
+    cm = k8s_get(f"{_INSPECT_BASE}/configmaps/{INSPECT_CONFIGMAP}")
+    with INSPECT.lock:
+        INSPECT.cache = {i: v for i, v in INSPECT.cache.items() if i in wanted}
+        payload = json.dumps(INSPECT.cache, indent=1, sort_keys=True)
+    cm["data"] = {"libraries.json": payload}
+    k8s_call("PUT", f"{_INSPECT_BASE}/configmaps/{INSPECT_CONFIGMAP}", body=cm)
+
+
+def _delete_inspect_pod(name):
+    try:
+        k8s_call("DELETE", f"{_INSPECT_BASE}/pods/{name}?gracePeriodSeconds=0")
+    except Exception:  # noqa: BLE001 — already gone is fine
+        pass
+
+
+def inspect_image(image):
+    """Run one image in the sandbox; (result dict or None, failure reason)."""
+    import urllib.error
+
+    name = inspect_pod_name(image)
+    pod_path = f"{_INSPECT_BASE}/pods/{name}"
+    try:
+        try:
+            k8s_call("POST", f"{_INSPECT_BASE}/pods", body=inspect_pod_manifest(image))
+        except urllib.error.HTTPError as exc:
+            if exc.code != 409:
+                return None, f"pod rejected (HTTP {exc.code})"
+            # A leftover from an interrupted run: remove it and retry once.
+            _delete_inspect_pod(name)
+            time.sleep(3)
+            k8s_call("POST", f"{_INSPECT_BASE}/pods", body=inspect_pod_manifest(image))
+        deadline = time.time() + INSPECT_TIMEOUT_S
+        while time.time() < deadline:
+            time.sleep(INSPECT_POLL_S)
+            phase = (k8s_get(pod_path).get("status") or {}).get("phase")
+            if phase == "Succeeded":
+                log = k8s_call("GET", f"{pod_path}/log?limitBytes=4096", raw=True)
+                result = parse_inspect_output(log)
+                result["inspected"] = int(time.time())
+                return result, None
+            if phase == "Failed":
+                return None, "inspection pod failed"
+        return None, "timed out (image pull?)"
+    except Exception as exc:  # noqa: BLE001 — one image must not stop the rest
+        sys.stderr.write(f"[rhoso-prober] inspect {name}: {type(exc).__name__}: {exc}\n")
+        return None, f"error ({type(exc).__name__})"
+    finally:
+        _delete_inspect_pod(name)
+
+
+def run_image_inspection(wanted):
+    """Inspect every wanted image that has no cached result. Background
+    thread; single-flight."""
+    with INSPECT.lock:
+        if INSPECT.running:
+            return
+        INSPECT.running = True
+    try:
+        if load_inspect_cache() is None:
+            return
+        with INSPECT.lock:
+            todo = [i for i in wanted if i not in INSPECT.cache]
+            INSPECT.pending = len(todo)
+            stale = [i for i in INSPECT.cache if i not in wanted]
+
+        def one(image):
+            result, reason = inspect_image(image)
+            with INSPECT.lock:
+                if result is not None:
+                    INSPECT.cache[image] = result
+                    INSPECT.failed.pop(image, None)
+                else:
+                    INSPECT.failed[image] = reason
+                INSPECT.pending -= 1
+
+        if todo:
+            with ThreadPoolExecutor(max_workers=INSPECT_CONCURRENCY) as pool:
+                list(pool.map(one, todo))
+        if todo or stale:
+            save_inspect_cache(wanted)
+    except Exception as exc:  # noqa: BLE001
+        sys.stderr.write(f"[rhoso-prober] image inspection failed: {type(exc).__name__}: {exc}\n")
+    finally:
+        with INSPECT.lock:
+            INSPECT.running = False
+            INSPECT.pending = 0
+
+
+def rhoso_libraries(wanted, agent_libraries):
+    """The library inventory for the page: inspected in the sandbox when
+    that is available, else the admin-collected one the agent relays."""
+    with INSPECT.lock:
+        available = INSPECT.available
+        cache = dict(INSPECT.cache)
+        running = INSPECT.running
+        pending = INSPECT.pending
+        failed = sum(1 for i in INSPECT.failed if i in wanted and i not in INSPECT.cache)
+    if not available:
+        if agent_libraries is None:
+            return None
+        return dict(agent_libraries, source="admin", state="complete", pending=0, failed=0)
+    images = []
+    for image, components in wanted.items():
+        entry = cache.get(image)
+        if entry is None:
+            continue
+        images.append({
+            "image": image,
+            "workloads": [],
+            "components": components,
+            "openssl": entry["openssl"],
+            "pythonCryptography": entry["pythonCryptography"],
+            "mlKemCapable": openssl_ml_kem_capable(entry["openssl"]),
+        })
+    stamps = [cache[i["image"]]["inspected"] for i in images if cache[i["image"]]["inspected"]]
+    return {
+        "source": "inspected",
+        "state": "inspecting" if running else "complete",
+        "collected": max(stamps) if stamps else None,
+        "images": images,
+        "staleImages": 0,
+        "pending": pending if running else max(0, len(wanted) - len(images) - failed),
+        "failed": failed,
+    }
+
+
+def k8s_call(method, path, body=None, raw=False, timeout=10):
+    """A non-GET (or raw-text) cluster API call with the pod's
+    ServiceAccount. Used only by the image inspector, and only against
+    its sandbox namespace — paths are built from constants there."""
+    import urllib.request
+
+    host = os.environ.get("KUBERNETES_SERVICE_HOST", "kubernetes.default.svc")
+    port = os.environ.get("KUBERNETES_SERVICE_PORT", "443")
+    token = open(os.path.join(SA_DIR, "token")).read().strip()
+    ctx = ssl.create_default_context(cafile=os.path.join(SA_DIR, "ca.crt"))
+    headers = {"Authorization": f"Bearer {token}"}
+    data = None
+    if body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(
+        f"https://{host}:{port}{path}", data=data, method=method, headers=headers
+    )
+    with urllib.request.urlopen(req, context=ctx, timeout=timeout) as resp:
+        text = resp.read().decode(errors="replace")
+    return text if raw else json.loads(text or "{}")
+
+
 class RhosoState:
     def __init__(self):
         self.lock = threading.Lock()
@@ -892,6 +1263,11 @@ def run_rhoso_scan():
         RHOSO.finished = None
     try:
         inventory = rhoso_inventory(force=True)
+        if inventory["present"] and inventory["inspectImages"]:
+            # Alongside the port scan: inspect service images not seen yet.
+            threading.Thread(
+                target=run_image_inspection, args=(inventory["inspectImages"],), daemon=True
+            ).start()
         targets = build_rhoso_targets(inventory) if inventory["present"] else []
         with RHOSO.lock:
             RHOSO.target_count = len(targets)
@@ -968,6 +1344,9 @@ def rhoso_payload(refresh=False):
         "keystoneApi": inventory["keystoneApi"],
         "serviceCrypto": inventory["serviceCrypto"],
         "serviceCryptoState": inventory["serviceCryptoState"],
+        "libraries": rhoso_libraries(
+            inventory["inspectImages"], (inventory["serviceCrypto"] or {}).get("libraries")
+        ),
         "scan": scan,
     }
 
@@ -1214,6 +1593,71 @@ def selftest():
           rhoso_keystone_summary({"metadata": {"name": "keystone"},
                                   "spec": {"fernetRotationDays": 1, "fernetMaxActiveKeys": 5}}),
           {"namespace": "", "name": "keystone", "fernetRotationDays": 1, "fernetMaxActiveKeys": 5})
+
+    print("=== image inspection (level 3) ===")
+    cp_img = {
+        "spec": {"keystone": {"enabled": True}, "nova": {"enabled": True}, "galera": {"enabled": True},
+                 "telemetry": {"enabled": True, "template": {"ceilometer": {"enabled": True}, "autoscaling": {"enabled": False}}},
+                 "cinder": {"enabled": True, "template": {"cinderBackup": {"replicas": 0}}},
+                 "heat": {"enabled": False}},
+        "status": {"containerImages": {
+            "keystoneAPIImage": "reg.io/k@sha256:1", "novaAPIImage": "reg.io/n@sha256:2",
+            "novaComputeImage": "reg.io/nc@sha256:3", "mariadbImage": "reg.io/m@sha256:4",
+            "aodhAPIImage": "reg.io/a@sha256:5", "ceilometerCentralImage": "reg.io/c@sha256:6",
+            "infraDnsmasqImage": "reg.io/n@sha256:2", "heatAPIImage": "reg.io/h@sha256:7",
+            "cinderBackupImage": "reg.io/cb@sha256:8", "cinderVolumeImages": {"default": "reg.io/cv@sha256:9"},
+            "openstackClientImage": "reg.io/cl@sha256:10", "ksmImage": "reg.io/ksm:v1@sha256:11",
+            "bad": "not an image ref!",
+        }},
+    }
+    check("images of enabled services only; dataplane, disabled and sub-service-off images skipped",
+          inspectable_images(cp_img),
+          {"reg.io/c@sha256:6": ["Telemetry"], "reg.io/cv@sha256:9": ["Cinder"], "reg.io/k@sha256:1": ["Keystone"],
+           "reg.io/ksm:v1@sha256:11": ["Telemetry"], "reg.io/m@sha256:4": ["Galera"], "reg.io/n@sha256:2": ["Nova"]})
+    check("no control plane images -> nothing", inspectable_images({}), {})
+    name = inspect_pod_name("reg.io/k@sha256:1")
+    check("pod name is deterministic and DNS-safe",
+          (name == inspect_pod_name("reg.io/k@sha256:1"), bool(re.match(r"^inspect-[0-9a-f]{24}$", name))), (True, True))
+    pod = inspect_pod_manifest("reg.io/k@sha256:1")
+    c0 = pod["spec"]["containers"][0]
+    check("pod: fixed command, the image under inspection, never restarts",
+          (c0["command"][:2], c0["image"], pod["spec"]["restartPolicy"]), (["/bin/sh", "-c"], "reg.io/k@sha256:1", "Never"))
+    check("pod: no token, no service links, sandbox namespace",
+          (pod["spec"]["automountServiceAccountToken"], pod["spec"]["enableServiceLinks"], pod["metadata"]["namespace"]),
+          (False, False, INSPECT_NAMESPACE))
+    check("pod: restricted security context",
+          (c0["securityContext"], pod["spec"]["securityContext"]["runAsNonRoot"]),
+          ({"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}, True))
+    check("pod: no volumes, no env", ("volumes" in pod["spec"], "env" in c0), (False, False))
+    check("output parsed", parse_inspect_output("OpenSSL 3.0.7 1 Nov 2022 (Library: OpenSSL 3.0.7 1 Nov 2022)\n---\n36.0.1\n"),
+          {"openssl": "3.0.7", "pythonCryptography": "36.0.1"})
+    check("image without python: only openssl", parse_inspect_output("OpenSSL 3.5.5 1 Jan 2026\n---\n"),
+          {"openssl": "3.5.5", "pythonCryptography": None})
+    check("hostile output yields nothing", parse_inspect_output("$(rm -rf /)\n---\n<script>\n"),
+          {"openssl": None, "pythonCryptography": None})
+    check("empty log", parse_inspect_output(""), {"openssl": None, "pythonCryptography": None})
+    check("ML-KEM needs OpenSSL 3.5", [openssl_ml_kem_capable(v) for v in ("3.0.7", "3.5.0", "4.0.1", None)],
+          [False, True, True, None])
+    check("cache re-validated: bad image key and bad version dropped",
+          validated_inspect_cache(json.dumps({"reg.io/k@sha256:1": {"openssl": "3.0.7", "pythonCryptography": "x y", "inspected": 5},
+                                              "bad key!": {"openssl": "3.0.7"}, "reg.io/z:1": "nope"})),
+          {"reg.io/k@sha256:1": {"openssl": "3.0.7", "pythonCryptography": None, "inspected": 5}})
+    check("garbage cache -> empty", validated_inspect_cache("{not json"), {})
+    INSPECT.available, INSPECT.cache, INSPECT.failed = False, {}, {}
+    check("sandbox off, no admin inventory -> None", rhoso_libraries({"i": ["Nova"]}, None), None)
+    check("sandbox off -> admin inventory, labelled",
+          rhoso_libraries({}, {"collected": 1, "images": [], "staleImages": 2})["source"], "admin")
+    INSPECT.available = True
+    INSPECT.cache = {"reg.io/k@sha256:1": {"openssl": "3.0.7", "pythonCryptography": "36.0.1", "inspected": 9}}
+    INSPECT.failed = {"reg.io/n@sha256:2": "timed out"}
+    libs = rhoso_libraries({"reg.io/k@sha256:1": ["Keystone"], "reg.io/n@sha256:2": ["Nova"], "reg.io/m@sha256:4": ["Galera"]},
+                           {"collected": 1, "images": [], "staleImages": 2})
+    check("sandbox on -> inspected results win, components from the control plane",
+          (libs["source"], libs["images"][0]["components"], libs["images"][0]["mlKemCapable"], libs["collected"]),
+          ("inspected", ["Keystone"], False, 9))
+    check("failed and not-yet-inspected images are counted, never stale",
+          (libs["failed"], libs["pending"], libs["staleImages"], libs["state"]), (1, 1, 0, "complete"))
+    INSPECT.available, INSPECT.cache, INSPECT.failed = None, {}, {}
 
     print("")
     if failures:

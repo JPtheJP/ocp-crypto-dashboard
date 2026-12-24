@@ -27,6 +27,8 @@ export interface RhosoState {
   /** True only when the backend reports an existing control plane. */
   present: boolean;
   scanning: boolean;
+  /** True while service images are being inspected in the sandbox (level 3). */
+  inspecting: boolean;
   error?: string;
 }
 
@@ -50,7 +52,12 @@ export function createRhosoStore(options: RhosoStoreOptions = {}): RhosoStore {
   let data: RhosoStatus | null = null;
   let error: string | undefined;
   let requested = false;
-  let snapshot: RhosoState = { data: null, present: false, scanning: false };
+  let snapshot: RhosoState = {
+    data: null,
+    present: false,
+    scanning: false,
+    inspecting: false,
+  };
   const listeners = new Set<() => void>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   // Bumped whenever polling is restarted or stopped, so an answer to an
@@ -62,6 +69,7 @@ export function createRhosoStore(options: RhosoStoreOptions = {}): RhosoStore {
       data,
       present: data?.present === true,
       scanning: requested || data?.scan?.status === 'running',
+      inspecting: data?.libraries?.state === 'inspecting',
       error,
     };
     listeners.forEach((l) => l());
@@ -80,7 +88,11 @@ export function createRhosoStore(options: RhosoStoreOptions = {}): RhosoStore {
       if (mine !== generation) return;
       data = json;
       error = undefined;
-      if (json?.scan?.status === 'running') delay = scanPollMs;
+      // Keep the fast poll while a scan runs, and while service images
+      // are still being inspected in the sandbox.
+      if (json?.scan?.status === 'running' || json?.libraries?.state === 'inspecting') {
+        delay = scanPollMs;
+      }
     } catch (e) {
       if (mine !== generation) return;
       error = `OpenStack scanner unavailable (${String(e)})`;

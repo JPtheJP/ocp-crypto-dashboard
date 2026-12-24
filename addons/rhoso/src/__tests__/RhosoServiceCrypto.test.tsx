@@ -271,6 +271,20 @@ describe('service-level findings', () => {
     );
   });
 
+  it('reports failed inspections, and stays quiet while inspection runs', () => {
+    const base = { source: 'inspected' as const, collected: null, staleImages: 0, pending: 0 };
+    expect(
+      ids(status({ libraries: { ...base, state: 'complete', failed: 2, images: [image({})] } })),
+    ).toContain('libraries-inspection-failed');
+    expect(
+      ids(status({ libraries: { ...base, state: 'complete', failed: 2, images: [] } })),
+    ).toContain('libraries-inspection-failed');
+    const running = ids(
+      status({ libraries: { ...base, state: 'inspecting', failed: 0, pending: 5, images: [] } }),
+    );
+    expect(running).not.toContain('libraries-missing');
+  });
+
   it('names enabled services the agent does not cover', () => {
     const gap = serviceCrypto({ uncoveredServices: ['heat', 'manila'] });
     const f = deriveRhosoFindings(status({ serviceCrypto: gap }), NOW).find(
@@ -359,6 +373,42 @@ describe('service-level crypto block', () => {
     if (stale.libraries) stale.libraries.staleImages = 2;
     render(<RhosoServiceCrypto data={status({ serviceCrypto: stale })} />);
     expect(screen.getByText('out of date')).toBeTruthy();
+  });
+
+  it('prefers the sandbox-inspected inventory and shows its progress', () => {
+    const inspected = {
+      source: 'inspected' as const,
+      state: 'inspecting' as const,
+      collected: null,
+      staleImages: 0,
+      pending: 3,
+      failed: 0,
+      images: [image({ mlKemCapable: true, openssl: '3.5.5' })],
+    };
+    render(<RhosoServiceCrypto data={status({ libraries: inspected })} />);
+    expect(screen.getByText('inspecting 3 more')).toBeTruthy();
+    expect(screen.getByText(/each image is run once, alone/)).toBeTruthy();
+  });
+
+  it('shows the inspected inventory without the agent (level 3 without level 2)', () => {
+    render(
+      <RhosoServiceCrypto
+        data={status({
+          serviceCrypto: null,
+          serviceCryptoState: 'absent',
+          libraries: {
+            source: 'inspected',
+            state: 'complete',
+            collected: null,
+            staleImages: 0,
+            pending: 0,
+            failed: 0,
+            images: [image({ mlKemCapable: false })],
+          },
+        })}
+      />,
+    );
+    expect(screen.getByText(/1 service images, 1 cannot/)).toBeTruthy();
   });
 
   it('without the agent: says so, still shows custom-resource facts', () => {

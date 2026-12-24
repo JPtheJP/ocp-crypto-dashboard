@@ -18,14 +18,14 @@ const RhosoServicesTabLabel: React.FC<{
   name: string;
   TabLabel: React.ComponentType<TabLabelProps>;
 }> = ({ name, TabLabel }) => {
-  const { data, present, scanning } = useRhoso();
+  const { data, present, scanning, inspecting } = useRhoso();
   const components = present ? rollupByComponent(data?.scan?.results ?? []).length : 0;
   return (
     <TabLabel
       text={name}
       count={components > 0 ? components : null}
       countLabel="components"
-      busy={scanning}
+      busy={scanning || inspecting}
     />
   );
 };
