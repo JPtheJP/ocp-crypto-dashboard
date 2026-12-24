@@ -12,12 +12,11 @@ import { detectionLevels, type DetectionLevelState } from '../utils/detectionLev
 
 const STATE_LABEL: Record<
   DetectionLevelState,
-  { text: string; color: 'green' | 'grey' | 'orange' | 'blue' }
+  { text: string; color: 'green' | 'grey' | 'orange' }
 > = {
   active: { text: 'Active', color: 'green' },
   'not-enabled': { text: 'Not enabled', color: 'grey' },
   problem: { text: 'Needs attention', color: 'orange' },
-  planned: { text: 'Planned', color: 'blue' },
 };
 
 export const DetectionLevels: React.FC<{ data: RhosoStatus | null }> = ({ data }) => {

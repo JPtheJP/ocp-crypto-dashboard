@@ -10,6 +10,7 @@
 import type {
   RhosoCertificate,
   RhosoEndpoint,
+  RhosoLibraries,
   RhosoStatus,
   TlsProbeVerdict,
 } from '../types';
@@ -208,9 +209,14 @@ export interface PqReadinessRow {
  * The library column is the "why" — it separates "needs a new image"
  * from "needs configuration".
  */
+/** The inventory to show: the backend's choice, else the agent's (older backend). */
+export function librariesOf(status: RhosoStatus): RhosoLibraries | null {
+  return status.libraries ?? status.serviceCrypto?.libraries ?? null;
+}
+
 export function pqReadinessByComponent(status: RhosoStatus): PqReadinessRow[] {
   const results = status.scan?.results ?? [];
-  const images = status.serviceCrypto?.libraries?.images ?? [];
+  const images = librariesOf(status)?.images ?? [];
   const components = [...new Set(results.map((r) => r.component))].sort((a, b) =>
     a.localeCompare(b),
   );
@@ -411,7 +417,7 @@ export function deriveRhosoFindings(status: RhosoStatus, nowMs: number): RhosoFi
   }
 
   // --- Service-level facts (in-namespace agent + custom resources) ---
-  const libraries = status.serviceCrypto?.libraries;
+  const libraries = librariesOf(status);
   if (libraries && libraries.images.length) {
     const known = libraries.images.filter((i) => i.mlKemCapable !== null);
     const incapable = known.filter((i) => i.mlKemCapable === false);
@@ -434,13 +440,24 @@ export function deriveRhosoFindings(status: RhosoStatus, nowMs: number): RhosoFi
         detail: `${libraries.staleImages} inventoried image(s) have been replaced since it was collected. Run collect-libraries.py again.`,
       });
     }
-  } else if (status.serviceCryptoState === 'ok') {
+  } else if (libraries?.state === 'inspecting') {
+    // Results are on their way; nothing to report yet.
+  } else if (status.serviceCryptoState === 'ok' || libraries) {
     findings.push({
       id: 'libraries-missing',
       severity: 'info',
       title: 'No library inventory',
       detail:
-        'Whether the service images can negotiate ML-KEM is unknown until an administrator runs collect-libraries.py.',
+        'Whether the service images can negotiate ML-KEM is unknown: image inspection (detection level 3) is not enabled and no administrator has run collect-libraries.py.',
+    });
+  }
+  if (libraries && (libraries.failed ?? 0) > 0) {
+    findings.push({
+      id: 'libraries-inspection-failed',
+      severity: 'info',
+      title: `${libraries.failed} service image(s) could not be inspected`,
+      detail:
+        'The sandbox pod for these images did not finish (image pull or timeout). Rescan OpenStack tries them again.',
     });
   }
   const uncovered = status.serviceCrypto?.uncoveredServices ?? [];

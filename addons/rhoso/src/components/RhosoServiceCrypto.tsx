@@ -28,6 +28,7 @@ import { Table, Thead, Tbody, Tr, Th, Td } from '@patternfly/react-table';
 import type { RhosoChoice, RhosoRabbitTls, RhosoStatus } from '../types';
 import {
   groupHttpdTls,
+  librariesOf,
   pqReadinessByComponent,
   type PqReadinessRow,
 } from '../utils/rhoso';
@@ -113,7 +114,7 @@ export const RhosoServiceCrypto: React.FC<RhosoServiceCryptoProps> = ({
   const sc = data.serviceCrypto ?? null;
   const rows = pqReadinessByComponent(data);
   const hasScan = (data.scan?.results ?? []).length > 0;
-  const libraries = sc?.libraries ?? null;
+  const libraries = librariesOf(data);
   const incapable = libraries
     ? libraries.images.filter((i) => i.mlKemCapable === false).length
     : 0;
@@ -301,14 +302,29 @@ export const RhosoServiceCrypto: React.FC<RhosoServiceCryptoProps> = ({
                 .join('; ')}
             </Group>
           )}
-          {sc && (
+          {(sc || libraries) && (
             <Group term="Library inventory">
               {libraries ? (
                 <>
                   {libraries.images.length} service images, {incapable} cannot
                   negotiate ML-KEM
                   {libraries.collected &&
-                    `; collected ${new Date(libraries.collected * 1000).toISOString().slice(0, 10)}`}
+                    `; ${libraries.source === 'inspected' ? 'latest' : 'collected'} ${new Date(libraries.collected * 1000).toISOString().slice(0, 10)}`}
+                  {libraries.state === 'inspecting' && (
+                    <>
+                      {' '}
+                      <Label color="blue" isCompact>
+                        inspecting {libraries.pending ?? 0} more
+                      </Label>
+                    </>
+                  )}
+                  {libraries.state !== 'inspecting' &&
+                    (libraries.pending ?? 0) > 0 && (
+                      <>; {libraries.pending} not inspected yet</>
+                    )}
+                  {(libraries.failed ?? 0) > 0 && (
+                    <>; {libraries.failed} failed</>
+                  )}
                   {libraries.staleImages > 0 && (
                     <>
                       {' '}
@@ -318,12 +334,13 @@ export const RhosoServiceCrypto: React.FC<RhosoServiceCryptoProps> = ({
                     </>
                   )}
                   <div style={noteStyle}>
-                    collected by an administrator with
-                    collect-libraries.py
+                    {libraries.source === 'inspected'
+                      ? 'each image is run once, alone, in the sandbox namespace; Rescan OpenStack inspects new images'
+                      : 'collected by an administrator with collect-libraries.py'}
                   </div>
                 </>
               ) : (
-                'not collected — an administrator can run collect-libraries.py'
+                'not available — enable image inspection (detection level 3), or run collect-libraries.py'
               )}
             </Group>
           )}

@@ -161,7 +161,7 @@ export interface RhosoMemcached {
   ciphersPinned: boolean | null;
 }
 
-/** One service image and the crypto libraries it ships (admin-collected). */
+/** One service image and the crypto libraries it ships. */
 export interface RhosoLibraryImage {
   image: string;
   workloads: string[];
@@ -170,6 +170,26 @@ export interface RhosoLibraryImage {
   pythonCryptography: string | null;
   /** Can this OpenSSL negotiate ML-KEM at all? Null = unknown. */
   mlKemCapable: boolean | null;
+}
+
+/** Crypto-library inventory of the service images. */
+export interface RhosoLibraries {
+  /**
+   * 'inspected' = the backend ran each image once in its sandbox namespace
+   * (detection level 3); 'admin' = collected by an administrator with
+   * collect-libraries.py and relayed by the agent.
+   */
+  source?: 'inspected' | 'admin';
+  /** 'inspecting' while sandbox pods are still running. */
+  state?: 'inspecting' | 'complete';
+  collected: number | null;
+  images: RhosoLibraryImage[];
+  /** Inventoried images the control plane has since replaced (admin only). */
+  staleImages: number;
+  /** Images not inspected yet. */
+  pending?: number;
+  /** Images whose inspection failed (pull error, timeout). */
+  failed?: number;
 }
 
 /**
@@ -192,12 +212,8 @@ export interface RhosoServiceCrypto {
   rabbitmq: RhosoRabbitMq[];
   memcached: RhosoMemcached[];
   sshKeys: Array<{ source: string; type: string | null }>;
-  libraries: {
-    collected: number | null;
-    images: RhosoLibraryImage[];
-    /** Inventoried images the control plane has since replaced. */
-    staleImages: number;
-  } | null;
+  /** The admin-collected inventory, when the agent mounts one. */
+  libraries: RhosoLibraries | null;
   /**
    * Enabled control plane services the agent reports nothing about: a
    * service enabled after the agent's mount list was generated.
@@ -243,6 +259,11 @@ export interface RhosoStatus {
   /** Null when the in-namespace agent is not deployed or did not answer. */
   serviceCrypto?: RhosoServiceCrypto | null;
   serviceCryptoState?: 'ok' | 'absent' | 'unreachable' | 'invalid';
+  /**
+   * The library inventory to show: sandbox-inspected when level 3 is
+   * enabled, else the admin one as a fallback, else null.
+   */
+  libraries?: RhosoLibraries | null;
   scan?: RhosoScan;
 }
 

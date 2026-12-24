@@ -9,7 +9,7 @@
 
 import type { RhosoStatus } from '../types';
 
-export type DetectionLevelState = 'active' | 'not-enabled' | 'problem' | 'planned';
+export type DetectionLevelState = 'active' | 'not-enabled' | 'problem';
 
 export interface DetectionLevel {
   level: 1 | 2 | 3;
@@ -75,11 +75,30 @@ export function detectionLevels(status: RhosoStatus | null): DetectionLevel[] {
     shows:
       'Which OpenSSL each service image ships, so the page can tell whether a service could negotiate post-quantum key exchange at all.',
     grants:
-      'A closed sandbox namespace (no network, restricted pods, quota) in which the add-on may run each image once.',
-    state: 'planned',
-    detail:
-      'Not available in this version. Until then an administrator can record the versions with addons/rhoso/scripts/collect-libraries.py.',
+      'A closed sandbox namespace (no network, restricted pods, no API token, a quota) in which the add-on may run each service image once with a fixed command. Nothing is granted in the OpenStack namespace.',
+    state: 'not-enabled',
   };
+  const libraries = status?.libraries ?? null;
+  if (libraries?.source === 'inspected') {
+    const failed = libraries.failed ?? 0;
+    const pending = libraries.pending ?? 0;
+    three.state = failed > 0 ? 'problem' : 'active';
+    if (failed > 0) {
+      three.detail = `${failed} image(s) could not be inspected (image pull or timeout). Rescan OpenStack tries them again.`;
+      three.action = 'oc -n crypto-dashboard-rhoso-inspect get events';
+    } else if (libraries.state === 'inspecting') {
+      three.detail = `Inspecting ${pending} image(s).`;
+    } else if (pending > 0) {
+      three.detail = `${pending} image(s) not inspected yet; Rescan OpenStack inspects them.`;
+    }
+  } else {
+    three.detail =
+      libraries?.source === 'admin'
+        ? 'The sandbox is not installed. Library versions come from the inventory an administrator collected.'
+        : 'The sandbox is not installed.';
+    three.action =
+      'oc apply -f addons/rhoso/deploy/sandbox.yaml   # review it first; then Rescan OpenStack';
+  }
 
   return [one, two, three];
 }

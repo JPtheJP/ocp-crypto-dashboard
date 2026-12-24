@@ -114,6 +114,18 @@ describe('rhosoStore', () => {
     await waitFor(() => expect(result.current.scanning).toBe(false));
   });
 
+  it('polls quickly while service images are being inspected', async () => {
+    fetchMock
+      .mockResolvedValueOnce(
+        ok({ ...presentBody('complete'), libraries: { state: 'inspecting', images: [] } }),
+      )
+      .mockResolvedValue(ok(presentBody('complete')));
+    const { result } = use(10, 60_000);
+    await waitFor(() => expect(fetchMock.mock.calls.length).toBe(2));
+    await waitFor(() => expect(result.current.inspecting).toBe(false));
+    expect(result.current.scanning).toBe(false);
+  });
+
   it('keeps the last good answer when a later poll fails', async () => {
     fetchMock
       .mockResolvedValueOnce(ok(presentBody('running')))

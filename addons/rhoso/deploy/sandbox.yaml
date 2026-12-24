@@ -1,0 +1,125 @@
+# Detection level 3 of the RHOSO add-on: a sandbox for inspecting the
+# OpenStack service images. Optional; apply it only if you want this level.
+#
+# It lets the add-on learn which OpenSSL each service image ships (can it
+# negotiate post-quantum ML-KEM at all?) WITHOUT exec into the service
+# pods and without any right in the OpenStack namespace. On "Rescan
+# OpenStack" the add-on's backend starts, in THIS namespace, one throwaway
+# pod per image it has not seen yet. The pod runs only `openssl version`
+# and a Python version lookup; the backend reads the two lines of output,
+# records them by image reference and deletes the pod. Which images to
+# inspect comes from the OpenStackControlPlane status, which level 1
+# already reads.
+#
+# The namespace is deliberately empty and closed:
+#   - nothing else runs here and it holds no Secrets of value
+#   - pods must satisfy the "restricted" pod security standard
+#   - no network in or out for any pod (NetworkPolicy)
+#   - a quota caps how many pods and how much CPU/memory can exist
+#   - the default ServiceAccount hands out no API token
+#
+# The backend's rights here, and ONLY here: create/get/list/delete pods,
+# read pod logs, and read/update the one ConfigMap that is its cache.
+# Residual risk: a compromised add-on backend could run restricted,
+# network-less pods in this namespace, within the quota.
+#
+# The nodes pull the service images with the cluster's own pull secret,
+# as they do for the OpenStack namespace. Images are pinned by digest, so
+# after a RHOSO update only the new digests are inspected.
+#
+# To remove the level: oc delete -f sandbox.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: crypto-dashboard-rhoso-inspect
+  labels:
+    app.kubernetes.io/part-of: crypto-dashboard-rhoso
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+    # Keep OpenShift from relabelling the namespace to a looser level.
+    security.openshift.io/scc.podSecurityLabelSync: "false"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: default
+  namespace: crypto-dashboard-rhoso-inspect
+automountServiceAccountToken: false
+---
+# Every pod in the namespace: no ingress, no egress (not even DNS).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: crypto-dashboard-rhoso-inspect
+  labels:
+    app.kubernetes.io/part-of: crypto-dashboard-rhoso
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: inspect
+  namespace: crypto-dashboard-rhoso-inspect
+  labels:
+    app.kubernetes.io/part-of: crypto-dashboard-rhoso
+spec:
+  hard:
+    pods: "4"
+    limits.cpu: "1"
+    limits.memory: 1Gi
+    requests.cpu: 200m
+    requests.memory: 256Mi
+    # Nothing but pods and the cache belongs here.
+    services: "0"
+    secrets: "8"
+    persistentvolumeclaims: "0"
+---
+# The backend's cache: image reference -> library versions. Created here
+# so the backend needs no "create configmaps" right.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: image-libraries
+  namespace: crypto-dashboard-rhoso-inspect
+  labels:
+    app.kubernetes.io/part-of: crypto-dashboard-rhoso
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: crypto-dashboard-rhoso-image-inspector
+  namespace: crypto-dashboard-rhoso-inspect
+  labels:
+    app.kubernetes.io/part-of: crypto-dashboard-rhoso
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["image-libraries"]
+    verbs: ["get", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: crypto-dashboard-rhoso-image-inspector
+  namespace: crypto-dashboard-rhoso-inspect
+  labels:
+    app.kubernetes.io/part-of: crypto-dashboard-rhoso
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: crypto-dashboard-rhoso-image-inspector
+subjects:
+  - kind: ServiceAccount
+    name: crypto-dashboard-rhoso
+    namespace: crypto-dashboard

@@ -8,7 +8,7 @@ import { cleanup, render, screen } from '@testing-library/react';
 import type { RhosoState } from '../rhosoStore';
 
 const state: { current: RhosoState } = {
-  current: { data: null, present: false, scanning: false },
+  current: { data: null, present: false, scanning: false, inspecting: false },
 };
 
 vi.mock('../rhosoStore', () => ({
@@ -39,7 +39,7 @@ const present = (results: unknown[]) =>
 
 afterEach(() => {
   cleanup();
-  state.current = { data: null, present: false, scanning: false };
+  state.current = { data: null, present: false, scanning: false, inspecting: false };
 });
 
 describe('RhosoTab', () => {
@@ -49,7 +49,7 @@ describe('RhosoTab', () => {
   });
 
   it('says so when the backend does not answer', () => {
-    state.current = { data: null, present: false, scanning: false, error: 'HTTP 502' };
+    state.current = { data: null, present: false, scanning: false, inspecting: false, error: 'HTTP 502' };
     render(<RhosoTab />);
     expect(screen.getByText('OpenStack scanner unavailable')).toBeTruthy();
   });
@@ -59,6 +59,7 @@ describe('RhosoTab', () => {
       data: { present: false, detection: 'ok' } as RhosoState['data'],
       present: false,
       scanning: false,
+    inspecting: false,
     };
     render(<RhosoTab />);
     expect(screen.getByText('No OpenStack control plane found')).toBeTruthy();
@@ -69,6 +70,7 @@ describe('RhosoTab', () => {
       data: { present: null, detection: 'denied' } as RhosoState['data'],
       present: false,
       scanning: false,
+    inspecting: false,
     };
     render(<RhosoTab />);
     expect(screen.getByText('Cannot tell whether OpenStack is deployed')).toBeTruthy();
@@ -76,7 +78,7 @@ describe('RhosoTab', () => {
   });
 
   it('renders the section when a control plane is present', () => {
-    state.current = { data: present([]), present: true, scanning: false };
+    state.current = { data: present([]), present: true, scanning: false, inspecting: false };
     render(<RhosoTab />);
     expect(screen.getByText('the section')).toBeTruthy();
   });
@@ -95,7 +97,7 @@ describe('RhosoTabLabel', () => {
   });
 
   it('counts probed ports and shows the scan as busy', () => {
-    state.current = { data: present([{}, {}, {}]), present: true, scanning: true };
+    state.current = { data: present([{}, {}, {}]), present: true, scanning: true, inspecting: false };
     render(<RhosoTabLabel name="OpenStack" TabLabel={TabLabel} />);
     expect(screen.getByText('OpenStack|3|ports probed|true')).toBeTruthy();
   });
@@ -107,13 +109,14 @@ describe('RhosoServicesTab', () => {
       data: { present: false, detection: 'ok' } as RhosoState['data'],
       present: false,
       scanning: false,
+    inspecting: false,
     };
     render(<RhosoServicesTab />);
     expect(screen.getByText('No OpenStack control plane found')).toBeTruthy();
   });
 
   it('shows the detection levels above the service crypto', () => {
-    state.current = { data: present([]), present: true, scanning: false };
+    state.current = { data: present([]), present: true, scanning: false, inspecting: false };
     render(<RhosoServicesTab />);
     expect(screen.getByRole('button', { name: /^Detection levels: 1 of 3 active/ })).toBeTruthy();
     expect(screen.getByText('the service crypto')).toBeTruthy();
@@ -133,6 +136,7 @@ describe('RhosoServicesTab', () => {
       ]),
       present: true,
       scanning: false,
+    inspecting: false,
     };
     render(<RhosoServicesTabLabel name="Services" TabLabel={TabLabel} />);
     expect(screen.getByText('Services|2|components')).toBeTruthy();
