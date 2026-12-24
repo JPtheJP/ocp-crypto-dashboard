@@ -15,9 +15,36 @@
     "properties": {
       "id": "rhoso",
       "name": "OpenStack (RHOSO) Cryptography",
-      "component": { "$codeRef": "RhosoTab" },
-      "label": { "$codeRef": "RhosoTabLabel" }
+      "component": {
+        "$codeRef": "RhosoTab"
+      },
+      "label": {
+        "$codeRef": "RhosoTabLabel"
+      }
     },
-    "flags": { "required": ["CRYPTO_DASHBOARD_RHOSO"] }
+    "flags": {
+      "required": [
+        "CRYPTO_DASHBOARD_RHOSO"
+      ]
+    }
+  },
+  {
+    "type": "crypto-dashboard.detail-tab",
+    "properties": {
+      "id": "rhoso-services",
+      "name": "RHOSO service-level crypto",
+      "component": {
+        "$codeRef": "RhosoServicesTab"
+      },
+      "label": {
+        "$codeRef": "RhosoServicesTabLabel"
+      },
+      "insertAfter": "rhoso"
+    },
+    "flags": {
+      "required": [
+        "CRYPTO_DASHBOARD_RHOSO"
+      ]
+    }
   }
 ]

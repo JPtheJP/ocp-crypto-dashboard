@@ -17,9 +17,14 @@ vi.mock('../rhosoStore', () => ({
 vi.mock('../components/RhosoSection', () => ({
   RhosoSection: () => <p>the section</p>,
 }));
+vi.mock('../components/RhosoServiceCrypto', () => ({
+  RhosoServiceCrypto: () => <p>the service crypto</p>,
+}));
 
 import RhosoTab from '../RhosoTab';
 import RhosoTabLabel from '../RhosoTabLabel';
+import RhosoServicesTab from '../RhosoServicesTab';
+import RhosoServicesTabLabel from '../RhosoServicesTabLabel';
 
 const present = (results: unknown[]) =>
   ({
@@ -93,5 +98,43 @@ describe('RhosoTabLabel', () => {
     state.current = { data: present([{}, {}, {}]), present: true, scanning: true };
     render(<RhosoTabLabel name="OpenStack" TabLabel={TabLabel} />);
     expect(screen.getByText('OpenStack|3|ports probed|true')).toBeTruthy();
+  });
+});
+
+describe('RhosoServicesTab', () => {
+  it('explains itself the same way when there is no control plane', () => {
+    state.current = {
+      data: { present: false, detection: 'ok' } as RhosoState['data'],
+      present: false,
+      scanning: false,
+    };
+    render(<RhosoServicesTab />);
+    expect(screen.getByText('No OpenStack control plane found')).toBeTruthy();
+  });
+
+  it('shows the detection levels above the service crypto', () => {
+    state.current = { data: present([]), present: true, scanning: false };
+    render(<RhosoServicesTab />);
+    expect(screen.getByRole('button', { name: /^Detection levels: 1 of 3 active/ })).toBeTruthy();
+    expect(screen.getByText('the service crypto')).toBeTruthy();
+  });
+
+  it('title counts distinct components, not ports', () => {
+    const TabLabel = (p: { text: string; count: number | null; countLabel: string }) => (
+      <span>
+        {p.text}|{String(p.count)}|{p.countLabel}
+      </span>
+    );
+    state.current = {
+      data: present([
+        { component: 'Keystone', verdict: 'legacy-tls12' },
+        { component: 'Keystone', verdict: 'legacy-tls12' },
+        { component: 'Galera', verdict: 'legacy-tls12' },
+      ]),
+      present: true,
+      scanning: false,
+    };
+    render(<RhosoServicesTabLabel name="Services" TabLabel={TabLabel} />);
+    expect(screen.getByText('Services|2|components')).toBeTruthy();
   });
 });

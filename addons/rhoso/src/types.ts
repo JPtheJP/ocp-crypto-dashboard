@@ -100,6 +100,129 @@ export interface RhosoScan {
   results: RhosoEndpoint[];
 }
 
+/** A setting with where its value comes from. */
+export interface RhosoChoice {
+  /** Null when the configured value is not one the agent recognises. */
+  value: string | null;
+  /** 'default' = not set in the service config; the service default applies. */
+  source: 'default' | 'configured' | null;
+}
+
+export interface RhosoHttpdTls {
+  service: string;
+  component: string;
+  /** TLS versions the Apache front end enables; null = not parseable. */
+  protocols: string[] | null;
+  /** TLS 1.2 cipher list. */
+  cipherSuite: string | null;
+  honorCipherOrder: boolean | null;
+  /** Key-exchange groups, when pinned; null = OpenSSL defaults. */
+  groups: string | null;
+}
+
+export interface RhosoDatabaseClient {
+  service: string;
+  component: string;
+  tls: boolean | null;
+  caSet: boolean | null;
+  verifyServerCert: boolean | null;
+}
+
+export interface RhosoGaleraTls {
+  service: string;
+  clientCipher: string | null;
+  sstSslMode: string | null;
+  requireSecureTransport: boolean | null;
+  tlsVersions: string[] | null;
+  replicationTls: boolean | null;
+  replicationCipher: string | null;
+  /** True when a start-up script fills in the cipher: config cannot say. */
+  replicationCipherSetAtRuntime: boolean | null;
+}
+
+export interface RhosoRabbitTls {
+  versions: string[] | null;
+  verifyPeer: boolean | null;
+  requireClientCert: boolean | null;
+  ciphersPinned: boolean | null;
+}
+
+export interface RhosoRabbitMq extends RhosoRabbitTls {
+  service: string;
+  interNodeTls: boolean | null;
+  interNode: RhosoRabbitTls | null;
+}
+
+export interface RhosoMemcached {
+  service: string;
+  tlsEnabled: boolean | null;
+  plaintextListener: boolean | null;
+  minVersionPinned: boolean | null;
+  ciphersPinned: boolean | null;
+}
+
+/** One service image and the crypto libraries it ships (admin-collected). */
+export interface RhosoLibraryImage {
+  image: string;
+  workloads: string[];
+  components: string[];
+  openssl: string | null;
+  pythonCryptography: string | null;
+  /** Can this OpenSSL negotiate ML-KEM at all? Null = unknown. */
+  mlKemCapable: boolean | null;
+}
+
+/**
+ * How the OpenStack services are configured to use cryptography, read by
+ * the agent inside the control plane namespace and re-validated by the
+ * prober. No field carries free text from a config file.
+ */
+export interface RhosoServiceCrypto {
+  collected: number | null;
+  inputCount: number;
+  httpd: RhosoHttpdTls[];
+  databaseClients: RhosoDatabaseClient[];
+  keystone: {
+    tokenProvider: RhosoChoice | null;
+    credentialProvider: RhosoChoice | null;
+    passwordHash: RhosoChoice | null;
+    tokenExpirationSeconds: number | null;
+  } | null;
+  galera: RhosoGaleraTls[];
+  rabbitmq: RhosoRabbitMq[];
+  memcached: RhosoMemcached[];
+  sshKeys: Array<{ source: string; type: string | null }>;
+  libraries: {
+    collected: number | null;
+    images: RhosoLibraryImage[];
+    /** Inventoried images the control plane has since replaced. */
+    staleImages: number;
+  } | null;
+  /**
+   * Enabled control plane services the agent reports nothing about: a
+   * service enabled after the agent's mount list was generated.
+   */
+  uncoveredServices?: string[];
+}
+
+/** Secret-store facts from the Barbican custom resource. */
+export interface RhosoBarbican {
+  namespace: string;
+  name: string;
+  ready: boolean | null;
+  defaultSecretStore: string | null;
+  enabledSecretStores: string[];
+  hsmConfigured: boolean;
+}
+
+/** Key-rotation facts from the KeystoneAPI custom resource. */
+export interface RhosoKeystoneApi {
+  namespace: string;
+  name: string;
+  fernetRotationDays: number | null;
+  fernetMaxActiveKeys: number | null;
+}
+
 /**
  * Sidecar answer for GET /probe/rhoso.
  *
@@ -115,6 +238,11 @@ export interface RhosoStatus {
   nodeSets?: RhosoNodeSet[];
   certificates?: RhosoCertificate[];
   certificatesState?: 'ok' | 'absent' | 'denied' | 'error';
+  barbican?: RhosoBarbican[];
+  keystoneApi?: RhosoKeystoneApi[];
+  /** Null when the in-namespace agent is not deployed or did not answer. */
+  serviceCrypto?: RhosoServiceCrypto | null;
+  serviceCryptoState?: 'ok' | 'absent' | 'unreachable' | 'invalid';
   scan?: RhosoScan;
 }
 

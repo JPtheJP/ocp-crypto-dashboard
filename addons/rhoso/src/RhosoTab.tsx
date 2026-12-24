@@ -10,43 +10,15 @@
  */
 
 import React from 'react';
-import { Alert, Spinner } from '@patternfly/react-core';
 import { RhosoSection } from './components/RhosoSection';
+import { RhosoUnavailable } from './components/RhosoUnavailable';
 import { useRhoso } from './rhosoStore';
 
 const RhosoTab: React.FC = () => {
-  const { data, present, scanning, error, rescan } = useRhoso();
-
-  if (present && data) {
-    return <RhosoSection data={data} scanning={scanning} error={error} rescan={rescan} />;
-  }
-  if (!data) {
-    return error ? (
-      <Alert variant="warning" isInline title="OpenStack scanner unavailable">
-        The RHOSO add-on&apos;s backend did not answer ({error}). Check the{' '}
-        <code>crypto-dashboard-rhoso</code> Deployment.
-      </Alert>
-    ) : (
-      <Spinner size="lg" aria-label="Loading OpenStack cryptography" />
-    );
-  }
-  if (data.present === false) {
-    return (
-      <Alert variant="info" isInline title="No OpenStack control plane found">
-        The OpenStack resource types are installed on this cluster, but no{' '}
-        <code>OpenStackControlPlane</code> exists. This tab fills in once one
-        is created.
-      </Alert>
-    );
-  }
-  return (
-    <Alert variant="warning" isInline title="Cannot tell whether OpenStack is deployed">
-      The RHOSO add-on&apos;s backend could not list{' '}
-      <code>OpenStackControlPlane</code> resources
-      {data.detection === 'denied' ? ' (access denied)' : ''}. Apply the
-      add-on&apos;s read-only role, <code>deploy/rbac.yaml</code>.
-    </Alert>
-  );
+  const rhoso = useRhoso();
+  const { data, present, scanning, error, rescan } = rhoso;
+  if (!present || !data) return <RhosoUnavailable state={rhoso} />;
+  return <RhosoSection data={data} scanning={scanning} error={error} rescan={rescan} />;
 };
 
 export default RhosoTab;
