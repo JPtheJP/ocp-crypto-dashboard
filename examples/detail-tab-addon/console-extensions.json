@@ -1,0 +1,51 @@
+[
+  {
+    "type": "console.flag/model",
+    "properties": {
+      "flag": "CRYPTO_EXAMPLE_OPENSTACK",
+      "model": {
+        "group": "core.openstack.org",
+        "version": "v1beta1",
+        "kind": "OpenStackControlPlane"
+      }
+    }
+  },
+  {
+    "type": "console.flag/model",
+    "properties": {
+      "flag": "CRYPTO_EXAMPLE_NEVER",
+      "model": {
+        "group": "example.invalid",
+        "version": "v1",
+        "kind": "DoesNotExist"
+      }
+    }
+  },
+  {
+    "type": "crypto-dashboard.detail-tab",
+    "properties": {
+      "id": "example",
+      "name": "Example Add-on",
+      "component": { "$codeRef": "ExampleTab" },
+      "label": { "$codeRef": "ExampleTabLabel" }
+    }
+  },
+  {
+    "type": "crypto-dashboard.detail-tab",
+    "properties": {
+      "id": "example-openstack",
+      "name": "Example (OpenStack present)",
+      "component": { "$codeRef": "ExampleTab" }
+    },
+    "flags": { "required": ["CRYPTO_EXAMPLE_OPENSTACK"] }
+  },
+  {
+    "type": "crypto-dashboard.detail-tab",
+    "properties": {
+      "id": "example-never",
+      "name": "Example (must stay hidden)",
+      "component": { "$codeRef": "ExampleTab" }
+    },
+    "flags": { "required": ["CRYPTO_EXAMPLE_NEVER"] }
+  }
+]

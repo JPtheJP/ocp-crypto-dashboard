@@ -1,0 +1,14 @@
+{
+  "name": "crypto-dashboard-example",
+  "version": "0.0.1",
+  "displayName": "Cryptography dashboard: example add-on",
+  "description": "Example add-on that contributes detail tabs to the crypto-dashboard plugin.",
+  "exposedModules": {
+    "ExampleTab": "./ExampleTab",
+    "ExampleTabLabel": "./ExampleTabLabel"
+  },
+  "dependencies": {
+    "@console/pluginAPI": "*",
+    "crypto-dashboard": "*"
+  }
+}
