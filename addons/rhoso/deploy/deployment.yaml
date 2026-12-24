@@ -1,0 +1,90 @@
+# RHOSO add-on: nginx serving the add-on's frontend, plus the RHOSO
+# backend as a loopback-only sidecar (the same layout as the core
+# dashboard). Apply after rbac.yaml.
+#
+# NOTE: the two images below are placeholders. No image of this add-on is
+# published yet; build them from addons/rhoso/Containerfile and
+# addons/rhoso/backend/Containerfile and set the references.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: crypto-dashboard-rhoso
+  namespace: crypto-dashboard
+  labels:
+    app: crypto-dashboard-rhoso
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: crypto-dashboard-rhoso
+  template:
+    metadata:
+      labels:
+        app: crypto-dashboard-rhoso
+    spec:
+      # Only the backend sidecar uses the API (rbac.yaml).
+      serviceAccountName: crypto-dashboard-rhoso
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: frontend
+          image: REGISTRY/crypto-dashboard-rhoso:TAG
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9443
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: serving-cert
+              mountPath: /var/serving-cert
+              readOnly: true
+        - name: rhoso-prober
+          image: REGISTRY/crypto-dashboard-rhoso-prober:TAG
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: serving-cert
+          secret:
+            secretName: crypto-dashboard-rhoso-serving-cert
+            defaultMode: 420
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: crypto-dashboard-rhoso
+  namespace: crypto-dashboard
+  labels:
+    app: crypto-dashboard-rhoso
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: crypto-dashboard-rhoso-serving-cert
+spec:
+  ports:
+    - name: https
+      port: 9443
+      targetPort: 9443
+      protocol: TCP
+  selector:
+    app: crypto-dashboard-rhoso
+  type: ClusterIP

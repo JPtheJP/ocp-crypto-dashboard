@@ -2,22 +2,24 @@
   "name": "openshift-console-crypto-plugin",
   "version": "0.2.11",
   "private": true,
-  "description": "OpenShift Console dynamic plugin — cluster cryptographic posture dashboard (TLS versions, ML-KEM, ML-DSA)",
+  "description": "OpenShift Console dynamic plugin \u2014 cluster cryptographic posture dashboard (TLS versions, ML-KEM, ML-DSA)",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "clean": "rm -rf dist",
     "build": "npm run clean && NODE_ENV=production webpack",
     "build:dev": "npm run clean && webpack",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p addons/rhoso && tsc --noEmit -p examples/detail-tab-addon",
     "test:detection": "npx tsc -p tsconfig.test.json && echo '{\"type\": \"commonjs\"}' > .test-build/package.json && node scripts/test-cert-detection.cjs",
-    "test:probe": "python3 prober/prober.py --selftest && python3 prober/test_state.py && python3 prober/test_tls_integration.py",
-    "lint": "eslint src/ --ext .ts,.tsx",
-    "lint:fix": "eslint src/ --ext .ts,.tsx --fix",
+    "test:probe": "python3 prober/prober.py --selftest && python3 addons/rhoso/backend/rhoso_prober.py --selftest && python3 prober/test_state.py && python3 prober/test_tls_integration.py",
+    "lint": "eslint src/ addons/ examples/ --ext .ts,.tsx",
+    "lint:fix": "eslint src/ addons/ examples/ --ext .ts,.tsx --fix",
     "test:hooks": "vitest run",
     "test:manifests": "node scripts/test-manifests.cjs",
     "test": "npm run test:detection && npm run test:hooks && npm run test:manifests && npm run test:probe",
-    "smoke:cluster": "bash scripts/smoke-cluster.sh"
+    "smoke:cluster": "bash scripts/smoke-cluster.sh",
+    "build:addon:rhoso": "NODE_ENV=production webpack --config addons/rhoso/webpack.config.js",
+    "build:example": "NODE_ENV=production webpack --config examples/detail-tab-addon/webpack.config.js"
   },
   "devDependencies": {
     "@openshift-console/dynamic-plugin-sdk": "4.23.0",
@@ -52,7 +54,7 @@
     "name": "crypto-dashboard",
     "version": "0.2.11",
     "displayName": "Cryptography",
-    "description": "Cluster cryptographic posture dashboard — TLS versions, ML-KEM readiness, ML-DSA readiness.",
+    "description": "Cluster cryptographic posture dashboard \u2014 TLS versions, ML-KEM readiness, ML-DSA readiness.",
     "exposedModules": {
       "CryptoDashboardPage": "./components/CryptoDashboardPage"
     },

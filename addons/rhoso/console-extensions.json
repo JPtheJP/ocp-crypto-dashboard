@@ -1,0 +1,23 @@
+[
+  {
+    "type": "console.flag/model",
+    "properties": {
+      "flag": "CRYPTO_DASHBOARD_RHOSO",
+      "model": {
+        "group": "core.openstack.org",
+        "version": "v1beta1",
+        "kind": "OpenStackControlPlane"
+      }
+    }
+  },
+  {
+    "type": "crypto-dashboard.detail-tab",
+    "properties": {
+      "id": "rhoso",
+      "name": "OpenStack (RHOSO) Cryptography",
+      "component": { "$codeRef": "RhosoTab" },
+      "label": { "$codeRef": "RhosoTabLabel" }
+    },
+    "flags": { "required": ["CRYPTO_DASHBOARD_RHOSO"] }
+  }
+]

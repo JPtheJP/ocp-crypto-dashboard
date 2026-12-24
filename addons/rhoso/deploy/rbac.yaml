@@ -1,0 +1,60 @@
+# RBAC for the RHOSO add-on's backend. Apply only on clusters that host
+# Red Hat OpenStack Services on OpenShift.
+#
+# The add-on runs under its OWN ServiceAccount: nothing here is granted to
+# the core dashboard's prober, and a cluster without the add-on has none
+# of it.
+#
+# Read-only, and deliberately NO Secrets: presence and the TLS settings
+# come from the OpenStack custom resources, certificate facts from the
+# cert-manager Certificate objects (spec + status only), the scan targets
+# from the Services of the control plane's namespace, and everything else
+# is observed by TLS handshake.
+#
+# Services and Certificates are granted cluster-wide because the control
+# plane's namespace is not known at install time; the backend only reads
+# them in the namespaces where it found an OpenStackControlPlane. To
+# narrow this, replace those two rules by a Role and RoleBinding in that
+# namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: crypto-dashboard-rhoso
+  namespace: crypto-dashboard
+  labels:
+    app: crypto-dashboard-rhoso
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: crypto-dashboard-rhoso
+  labels:
+    app: crypto-dashboard-rhoso
+rules:
+  - apiGroups: ["core.openstack.org"]
+    resources: ["openstackcontrolplanes"]
+    verbs: ["get", "list"]
+  - apiGroups: ["dataplane.openstack.org"]
+    resources: ["openstackdataplanenodesets"]
+    verbs: ["get", "list"]
+  - apiGroups: ["cert-manager.io"]
+    resources: ["certificates"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: crypto-dashboard-rhoso
+  labels:
+    app: crypto-dashboard-rhoso
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: crypto-dashboard-rhoso
+subjects:
+  - kind: ServiceAccount
+    name: crypto-dashboard-rhoso
+    namespace: crypto-dashboard
