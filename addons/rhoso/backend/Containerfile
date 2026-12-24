@@ -15,6 +15,9 @@ USER 1001
 WORKDIR /opt/prober
 COPY prober/prober.py prober.py
 COPY addons/rhoso/backend/rhoso_prober.py rhoso_prober.py
+# The service-crypto agent runs from this same image, in the OpenStack
+# namespace, with a different command (scripts/agent-manifest.py).
+COPY addons/rhoso/agent/rhoso_agent.py rhoso_agent.py
 
 EXPOSE 8080
 

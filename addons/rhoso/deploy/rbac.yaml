@@ -40,6 +40,14 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["get", "list"]
+  # Service-level crypto that is reported from custom resources instead of
+  # config files: Barbican's secret store, Keystone's Fernet rotation.
+  - apiGroups: ["barbican.openstack.org"]
+    resources: ["barbicans"]
+    verbs: ["get", "list"]
+  - apiGroups: ["keystone.openstack.org"]
+    resources: ["keystoneapis"]
+    verbs: ["get", "list"]
   - apiGroups: [""]
     resources: ["services"]
     verbs: ["get", "list"]

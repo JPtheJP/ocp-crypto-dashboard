@@ -1,11 +1,13 @@
 {
   "name": "crypto-dashboard-rhoso",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "displayName": "Cryptography dashboard: OpenStack (RHOSO)",
   "description": "Adds Red Hat OpenStack Services on OpenShift cryptography to the Cryptography dashboard.",
   "exposedModules": {
     "RhosoTab": "./RhosoTab",
-    "RhosoTabLabel": "./RhosoTabLabel"
+    "RhosoTabLabel": "./RhosoTabLabel",
+    "RhosoServicesTab": "./RhosoServicesTab",
+    "RhosoServicesTabLabel": "./RhosoServicesTabLabel"
   },
   "dependencies": {
     "@console/pluginAPI": "*",

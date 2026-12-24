@@ -11,7 +11,7 @@
     "build:dev": "npm run clean && webpack",
     "typecheck": "tsc --noEmit && tsc --noEmit -p addons/rhoso && tsc --noEmit -p examples/detail-tab-addon",
     "test:detection": "npx tsc -p tsconfig.test.json && echo '{\"type\": \"commonjs\"}' > .test-build/package.json && node scripts/test-cert-detection.cjs",
-    "test:probe": "python3 prober/prober.py --selftest && python3 addons/rhoso/backend/rhoso_prober.py --selftest && python3 prober/test_state.py && python3 prober/test_tls_integration.py",
+    "test:probe": "python3 prober/prober.py --selftest && python3 addons/rhoso/backend/rhoso_prober.py --selftest && python3 addons/rhoso/agent/rhoso_agent.py --selftest && python3 prober/test_state.py && python3 prober/test_tls_integration.py",
     "lint": "eslint src/ addons/ examples/ --ext .ts,.tsx",
     "lint:fix": "eslint src/ addons/ examples/ --ext .ts,.tsx --fix",
     "test:hooks": "vitest run",

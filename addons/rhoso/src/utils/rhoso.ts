@@ -180,6 +180,98 @@ export function summarizeRhosoCertificates(
   };
 }
 
+export type LibraryCapability = 'capable' | 'incapable' | 'mixed' | 'unknown';
+
+export type PqReadinessState =
+  | 'post-quantum' // every encrypted port negotiates ML-KEM
+  | 'partial' // some do
+  | 'blocked-by-image' // none do, and the image's OpenSSL cannot
+  | 'capable-not-negotiated' // none do, although the image's OpenSSL can
+  | 'classical' // none do; library capability unknown or mixed
+  | 'no-tls'; // no encrypted port at all
+
+export interface PqReadinessRow {
+  component: string;
+  encryptedPorts: number;
+  pqPorts: number;
+  /** Distinct key-exchange groups observed on the component's ports. */
+  keyExchanges: string[];
+  library: LibraryCapability;
+  /** Distinct OpenSSL versions of the component's images. */
+  opensslVersions: string[];
+  state: PqReadinessState;
+}
+
+/**
+ * Post-quantum key-exchange readiness per component: what the handshakes
+ * observed, joined with whether the component's images could do better.
+ * The library column is the "why" — it separates "needs a new image"
+ * from "needs configuration".
+ */
+export function pqReadinessByComponent(status: RhosoStatus): PqReadinessRow[] {
+  const results = status.scan?.results ?? [];
+  const images = status.serviceCrypto?.libraries?.images ?? [];
+  const components = [...new Set(results.map((r) => r.component))].sort((a, b) =>
+    a.localeCompare(b),
+  );
+  return components.map((component) => {
+    const encrypted = results.filter((r) => r.component === component && isEncrypted(r));
+    const pqPorts = encrypted.filter((r) => Boolean(r.negotiatedGroup)).length;
+    const mine = images.filter((i) => i.components.includes(component));
+    const known = mine.filter((i) => i.mlKemCapable !== null);
+    let library: LibraryCapability = 'unknown';
+    if (known.length) {
+      const capable = known.filter((i) => i.mlKemCapable).length;
+      library = capable === known.length ? 'capable' : capable === 0 ? 'incapable' : 'mixed';
+    }
+    let state: PqReadinessState;
+    if (encrypted.length === 0) state = 'no-tls';
+    else if (pqPorts === encrypted.length) state = 'post-quantum';
+    else if (pqPorts > 0) state = 'partial';
+    else if (library === 'incapable') state = 'blocked-by-image';
+    else if (library === 'capable') state = 'capable-not-negotiated';
+    else state = 'classical';
+    return {
+      component,
+      encryptedPorts: encrypted.length,
+      pqPorts,
+      keyExchanges: [
+        ...new Set(
+          encrypted
+            .map((r) => r.negotiatedGroup ?? r.keyExchange)
+            .filter((g): g is string => Boolean(g)),
+        ),
+      ].sort(),
+      library,
+      opensslVersions: [
+        ...new Set(mine.map((i) => i.openssl).filter((v): v is string => Boolean(v))),
+      ].sort(),
+      state,
+    };
+  });
+}
+
+/** Identical front-end TLS settings grouped, most common first. */
+export function groupHttpdTls(
+  httpd: NonNullable<RhosoStatus['serviceCrypto']>['httpd'],
+): Array<{
+  services: string[];
+  protocols: string[] | null;
+  cipherSuite: string | null;
+  groups: string | null;
+}> {
+  const byKey = new Map<string, ReturnType<typeof groupHttpdTls>[number]>();
+  for (const h of httpd) {
+    const key = JSON.stringify([h.protocols, h.cipherSuite, h.groups]);
+    const entry =
+      byKey.get(key) ??
+      { services: [], protocols: h.protocols, cipherSuite: h.cipherSuite, groups: h.groups };
+    entry.services.push(h.service);
+    byKey.set(key, entry);
+  }
+  return [...byKey.values()].sort((a, b) => b.services.length - a.services.length);
+}
+
 const list = (names: string[], max = 6): string =>
   names.length <= max
     ? names.join(', ')
@@ -316,6 +408,79 @@ export function deriveRhosoFindings(status: RhosoStatus, nowMs: number): RhosoFi
           .join(', ')}. None is ML-DSA.`,
       });
     }
+  }
+
+  // --- Service-level facts (in-namespace agent + custom resources) ---
+  const libraries = status.serviceCrypto?.libraries;
+  if (libraries && libraries.images.length) {
+    const known = libraries.images.filter((i) => i.mlKemCapable !== null);
+    const incapable = known.filter((i) => i.mlKemCapable === false);
+    if (incapable.length) {
+      const versions = [
+        ...new Set(incapable.map((i) => i.openssl).filter((v): v is string => Boolean(v))),
+      ].sort();
+      findings.push({
+        id: 'images-without-ml-kem',
+        severity: 'warning',
+        title: `${incapable.length} of ${known.length} service images cannot negotiate ML-KEM`,
+        detail: `They ship OpenSSL ${list(versions)}; hybrid ML-KEM groups need OpenSSL 3.5 or later. No configuration change can enable post-quantum key exchange on these images.`,
+      });
+    }
+    if (libraries.staleImages > 0) {
+      findings.push({
+        id: 'libraries-stale',
+        severity: 'warning',
+        title: 'The library inventory is out of date',
+        detail: `${libraries.staleImages} inventoried image(s) have been replaced since it was collected. Run collect-libraries.py again.`,
+      });
+    }
+  } else if (status.serviceCryptoState === 'ok') {
+    findings.push({
+      id: 'libraries-missing',
+      severity: 'info',
+      title: 'No library inventory',
+      detail:
+        'Whether the service images can negotiate ML-KEM is unknown until an administrator runs collect-libraries.py.',
+    });
+  }
+  const uncovered = status.serviceCrypto?.uncoveredServices ?? [];
+  if (uncovered.length) {
+    findings.push({
+      id: 'agent-coverage-gap',
+      severity: 'warning',
+      title: `${uncovered.length} enabled service(s) are not covered by the service-crypto agent`,
+      detail: `${list(uncovered)}: enabled after the agent's file list was generated. An administrator must run agent-manifest.py and apply the result; the dashboard cannot widen the agent's access itself.`,
+    });
+  }
+  for (const b of status.barbican ?? []) {
+    if (b.defaultSecretStore === 'simple_crypto' && !b.hsmConfigured) {
+      findings.push({
+        id: `barbican-software-store-${b.namespace}-${b.name}`,
+        severity: 'info',
+        title: 'Barbican keeps its master key in software',
+        detail:
+          'The default secret store is simple_crypto: secrets are encrypted with a key held in a Kubernetes Secret, not in an HSM.',
+      });
+    }
+  }
+  const tokenProvider = status.serviceCrypto?.keystone?.tokenProvider?.value;
+  if (tokenProvider === 'fernet') {
+    findings.push({
+      id: 'keystone-fernet-aes128',
+      severity: 'info',
+      title: 'Keystone tokens use 128-bit symmetric keys',
+      detail:
+        'Fernet is AES-128-CBC with HMAC-SHA256. It is not broken by a quantum computer, but CNSA 2.0 asks for AES-256.',
+    });
+  }
+  const sshKeys = (status.serviceCrypto?.sshKeys ?? []).filter((k) => k.type);
+  if (sshKeys.length) {
+    findings.push({
+      id: 'ssh-classical-keys',
+      severity: 'info',
+      title: `${sshKeys.length} SSH key(s) use classical signatures`,
+      detail: `${list(sshKeys.map((k) => `${k.source} (${k.type})`))}. Used for live migration and dataplane deployment.`,
+    });
   }
 
   if ((status.nodeSets ?? []).some((ns) => ns.nodeCount > 0)) {

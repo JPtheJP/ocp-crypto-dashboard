@@ -23,6 +23,7 @@ import http.server
 import json
 import os
 import re
+import socket
 import ssl
 import sys
 import threading
@@ -51,7 +52,9 @@ from prober import (  # noqa: E402 — after the path setup above
     _run_s_client,
     classify_scan_error,
     group_from_output,
+    http_response_body,
     k8s_get,
+    node_agent_client_context,
     openssl_has_ml_kem,
     parse_negotiated_group,
     probe_verdict,
@@ -87,6 +90,10 @@ PORT = int(os.environ.get("RHOSO_PROBER_PORT", "8080"))
 
 RHOSO_CP_PATH = "/apis/core.openstack.org/v1beta1/openstackcontrolplanes"
 RHOSO_NODESET_PATH = "/apis/dataplane.openstack.org/v1beta1/openstackdataplanenodesets"
+RHOSO_AGENT_SERVICE = "crypto-dashboard-rhoso-agent"
+RHOSO_AGENT_PORT = 8446
+RHOSO_AGENT_TIMEOUT_S = 4
+RHOSO_AGENT_MAX_BODY = 512 * 1024
 MAX_RHOSO_TARGETS = 300
 MAX_RHOSO_CERTIFICATES = 500
 # Seconds the presence/config answer is reused between dashboard polls.
@@ -181,6 +188,11 @@ def rhoso_service_targets(services, namespace):
     for svc in services or []:
         name = (svc.get("metadata") or {}).get("name", "")
         if not name:
+            continue
+        # The dashboard's own agent lives in this namespace; it is not an
+        # OpenStack service and must not count toward OpenStack's posture.
+        labels = (svc.get("metadata") or {}).get("labels") or {}
+        if labels.get("app.kubernetes.io/part-of") == "crypto-dashboard":
             continue
         dns = f"{name}.{namespace}.svc"
         ports = []
@@ -454,6 +466,10 @@ def collect_rhoso_inventory():
         "nodeSets": [],
         "certificates": [],
         "certificatesState": "absent",
+        "barbican": [],
+        "keystoneApi": [],
+        "serviceCrypto": None,
+        "serviceCryptoState": "absent",
         "collected": time.time(),
     }
     if not present:
@@ -474,7 +490,355 @@ def collect_rhoso_inventory():
     certs.sort(key=lambda c: (c["namespace"], c["name"]))
     inventory["certificates"] = certs[:MAX_RHOSO_CERTIFICATES]
     inventory["certificatesState"] = cert_state
+
+    current_images = [image for cp in cps for image in control_plane_images(cp)]
+    for ns in namespaces:
+        items, _ = _k8s_list(f"/apis/barbican.openstack.org/v1beta1/namespaces/{ns}/barbicans")
+        inventory["barbican"].extend(rhoso_barbican_summary(b) for b in items)
+        items, _ = _k8s_list(f"/apis/keystone.openstack.org/v1beta1/namespaces/{ns}/keystoneapis")
+        inventory["keystoneApi"].extend(rhoso_keystone_summary(k) for k in items)
+        # One agent per control plane namespace; the first that answers
+        # is shown (a second control plane on one cluster is unusual).
+        if inventory["serviceCrypto"] is None:
+            report, state = fetch_rhoso_agent(ns)
+            inventory["serviceCryptoState"] = state
+            if report is not None:
+                if report["libraries"] is not None:
+                    report["libraries"]["staleImages"] = stale_library_images(
+                        report["libraries"], current_images
+                    )
+                report["uncoveredServices"] = rhoso_agent_coverage(
+                    inventory["controlPlanes"], report
+                )
+                inventory["serviceCrypto"] = report
     return inventory
+
+
+# --- RHOSO service-level crypto: the in-namespace agent -----------------------
+#
+# How the services are CONFIGURED to use cryptography lives in Secrets and
+# ConfigMaps of the OpenStack namespace. This prober is deliberately given
+# no access there. An optional agent pod in that namespace (no API token,
+# no egress, read-only mounts of selected keys) reads them and answers a
+# fixed-schema report; the prober only relays it — after reducing it again
+# to the known fields, types and vocabularies, so that nothing the agent
+# sends reaches the browser unchecked. Barbican and Keystone key rotation
+# are read from their custom resources (no Secret involved).
+
+_AG_TLS_VERSIONS = ("SSLv3", "TLSv1", "TLSv1.1", "TLSv1.2", "TLSv1.3")
+_AG_SSH_TYPES = (
+    "ssh-ed25519", "ssh-rsa", "ssh-dss", "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+)
+_AG_TOKEN_PROVIDERS = ("fernet", "jws")
+_AG_PASSWORD_HASHES = ("bcrypt", "bcrypt_sha256", "scrypt", "pbkdf2_sha512", "sha512_crypt")
+_AG_SSL_MODES = ("DISABLED", "PREFERRED", "REQUIRED", "VERIFY_CA", "VERIFY_IDENTITY")
+_AG_SECRET_STORES = ("simple_crypto", "pkcs11", "vault", "kmip", "dogtag")
+_RE_AG_CIPHERS = re.compile(r"^[A-Za-z0-9:+!@_=.\-]{1,400}$")
+_RE_AG_NAME = re.compile(r"^[a-z0-9]([a-z0-9.\-]{0,251}[a-z0-9])?$")
+_RE_AG_VERSION = re.compile(r"^[0-9][0-9A-Za-z.\-_+~]{0,63}$")
+_RE_AG_IMAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:@]{0,400}$")
+
+
+def _v_bool(value):
+    return value if isinstance(value, bool) else None
+
+
+def _v_match(value, pattern):
+    return value if isinstance(value, str) and pattern.match(value) else None
+
+
+def _v_member(value, vocabulary):
+    return value if isinstance(value, str) and value in vocabulary else None
+
+
+def _v_versions(value):
+    if not isinstance(value, list) or len(value) > len(_AG_TLS_VERSIONS):
+        return None
+    if not all(isinstance(v, str) and v in _AG_TLS_VERSIONS for v in value):
+        return None
+    return value
+
+
+def _v_list(value, limit=200):
+    return [v for v in value[:limit] if isinstance(v, dict)] if isinstance(value, list) else []
+
+
+def _v_choice(value, vocabulary):
+    """{'value': <vocabulary member or None>, 'source': default|configured}"""
+    if not isinstance(value, dict):
+        return None
+    return {
+        "value": _v_member(value.get("value"), vocabulary),
+        "source": _v_member(value.get("source"), ("default", "configured")),
+    }
+
+
+def _v_rabbit_tls(entry):
+    return {
+        "versions": _v_versions(entry.get("versions")),
+        "verifyPeer": _v_bool(entry.get("verifyPeer")),
+        "requireClientCert": _v_bool(entry.get("requireClientCert")),
+        "ciphersPinned": _v_bool(entry.get("ciphersPinned")),
+    }
+
+
+def image_repository(image):
+    """Image reference without its digest or tag (pure)."""
+    image = image or ""
+    if "@" in image:
+        return image.split("@", 1)[0]
+    head, sep, tail = image.rpartition(":")
+    return head if sep and "/" not in tail else image
+
+
+def validated_service_crypto(report):
+    """Reduce an agent report to the known schema (pure).
+
+    Every field is re-typed here; unknown fields are dropped and a value
+    outside its vocabulary or pattern becomes None. Returns None when the
+    answer is not a report at all.
+    """
+    if not isinstance(report, dict) or report.get("schema") != 1:
+        return None
+    collected = report.get("collected")
+    out = {
+        "collected": collected if isinstance(collected, (int, float)) else None,
+        "inputCount": len(_v_list(report.get("inputs"), 1000)),
+        "httpd": [],
+        "databaseClients": [],
+        "keystone": None,
+        "galera": [],
+        "rabbitmq": [],
+        "memcached": [],
+        "sshKeys": [],
+        "libraries": None,
+    }
+    for e in _v_list(report.get("httpd")):
+        service = _v_match(e.get("service"), _RE_AG_NAME)
+        if service:
+            out["httpd"].append({
+                "service": service,
+                "component": rhoso_component(service),
+                "protocols": _v_versions(e.get("protocols")),
+                "cipherSuite": _v_match(e.get("cipherSuite"), _RE_AG_CIPHERS),
+                "honorCipherOrder": _v_bool(e.get("honorCipherOrder")),
+                "groups": _v_match(e.get("groups"), _RE_AG_CIPHERS),
+            })
+    for e in _v_list(report.get("databaseClients")):
+        service = _v_match(e.get("service"), _RE_AG_NAME)
+        if service:
+            out["databaseClients"].append({
+                "service": service,
+                "component": rhoso_component(service),
+                "tls": _v_bool(e.get("tls")),
+                "caSet": _v_bool(e.get("caSet")),
+                "verifyServerCert": _v_bool(e.get("verifyServerCert")),
+            })
+    k = report.get("keystone")
+    if isinstance(k, dict):
+        expiration = k.get("tokenExpirationSeconds")
+        out["keystone"] = {
+            "tokenProvider": _v_choice(k.get("tokenProvider"), _AG_TOKEN_PROVIDERS),
+            "credentialProvider": _v_choice(k.get("credentialProvider"), ("fernet",)),
+            "passwordHash": _v_choice(k.get("passwordHash"), _AG_PASSWORD_HASHES),
+            "tokenExpirationSeconds": (
+                expiration if isinstance(expiration, int) and not isinstance(expiration, bool)
+                and 0 < expiration < 10**8 else None
+            ),
+        }
+    for e in _v_list(report.get("galera")):
+        service = _v_match(e.get("service"), _RE_AG_NAME)
+        if service:
+            out["galera"].append({
+                "service": service,
+                "clientCipher": _v_match(e.get("clientCipher"), _RE_AG_CIPHERS),
+                "sstSslMode": _v_member(e.get("sstSslMode"), _AG_SSL_MODES),
+                "requireSecureTransport": _v_bool(e.get("requireSecureTransport")),
+                "tlsVersions": _v_versions(e.get("tlsVersions")),
+                "replicationTls": _v_bool(e.get("replicationTls")),
+                "replicationCipher": _v_match(e.get("replicationCipher"), _RE_AG_CIPHERS),
+                "replicationCipherSetAtRuntime": _v_bool(e.get("replicationCipherSetAtRuntime")),
+            })
+    for e in _v_list(report.get("rabbitmq")):
+        service = _v_match(e.get("service"), _RE_AG_NAME)
+        if service:
+            entry = dict(_v_rabbit_tls(e), service=service,
+                         interNodeTls=_v_bool(e.get("interNodeTls")), interNode=None)
+            if isinstance(e.get("interNode"), dict):
+                entry["interNode"] = _v_rabbit_tls(e["interNode"])
+            out["rabbitmq"].append(entry)
+    for e in _v_list(report.get("memcached")):
+        service = _v_match(e.get("service"), _RE_AG_NAME)
+        if service:
+            out["memcached"].append({
+                "service": service,
+                "tlsEnabled": _v_bool(e.get("tlsEnabled")),
+                "plaintextListener": _v_bool(e.get("plaintextListener")),
+                "minVersionPinned": _v_bool(e.get("minVersionPinned")),
+                "ciphersPinned": _v_bool(e.get("ciphersPinned")),
+            })
+    for e in _v_list(report.get("sshKeys"), 20):
+        source = _v_match(e.get("source"), _RE_AG_NAME)
+        if source:
+            out["sshKeys"].append({"source": source, "type": _v_member(e.get("type"), _AG_SSH_TYPES)})
+    libs = report.get("libraries")
+    if isinstance(libs, dict):
+        images = []
+        for e in _v_list(libs.get("images")):
+            image = _v_match(e.get("image"), _RE_AG_IMAGE)
+            if not image:
+                continue
+            workloads = [
+                w for w in (e.get("workloads") if isinstance(e.get("workloads"), list) else [])[:50]
+                if _v_match(w, _RE_AG_NAME)
+            ]
+            images.append({
+                "image": image,
+                "workloads": workloads,
+                "components": sorted({rhoso_component(w) for w in workloads}),
+                "openssl": _v_match(e.get("openssl"), _RE_AG_VERSION),
+                "pythonCryptography": _v_match(e.get("pythonCryptography"), _RE_AG_VERSION),
+                "mlKemCapable": _v_bool(e.get("mlKemCapable")),
+            })
+        when = libs.get("collected")
+        out["libraries"] = {
+            "collected": when if isinstance(when, (int, float)) else None,
+            "images": images,
+            "staleImages": 0,
+        }
+    return out
+
+
+def stale_library_images(libraries, current_images):
+    """How many inventoried images were replaced since the inventory was
+    taken (pure): same repository as an image the control plane now
+    declares, different reference."""
+    current = {i for i in current_images if isinstance(i, str)}
+    repositories = {image_repository(i) for i in current}
+    return sum(
+        1
+        for entry in (libraries or {}).get("images", [])
+        if image_repository(entry["image"]) in repositories and entry["image"] not in current
+    )
+
+
+def control_plane_images(cp):
+    """Every image reference a control plane's status declares (pure)."""
+    images = []
+    for value in ((cp.get("status") or {}).get("containerImages") or {}).values():
+        if isinstance(value, str):
+            images.append(value)
+        elif isinstance(value, dict):
+            images.extend(v for v in value.values() if isinstance(v, str))
+    return images
+
+
+# Control plane service key -> component, where the name-prefix rule does
+# not apply.
+_CP_SERVICE_COMPONENTS = {"galera": "Galera", "dns": "DNS", "telemetry": "Telemetry"}
+# Components the agent is not expected to cover: OVN and DNS have no
+# config file in its catalogue, and Barbican is deliberately excluded
+# (reported from its custom resource).
+_AGENT_NOT_EXPECTED = ("OVN", "DNS", "Barbican")
+
+
+def rhoso_agent_coverage(control_planes, service_crypto):
+    """Enabled control plane services the agent reports nothing about
+    (pure) — the sign that a service was enabled after the agent's mount
+    list was generated. The agent cannot widen its own mounts and nothing
+    in the dashboard may do it for it, so this is detected, not fixed."""
+    covered = set()
+    for key in ("httpd", "databaseClients"):
+        covered |= {e["component"] for e in service_crypto.get(key, [])}
+    if service_crypto.get("galera"):
+        covered.add("Galera")
+    if service_crypto.get("rabbitmq"):
+        covered.add("RabbitMQ")
+    if service_crypto.get("memcached"):
+        covered.add("Memcached")
+    uncovered = []
+    for cp in control_planes:
+        for service in cp.get("enabledServices", []):
+            component = _CP_SERVICE_COMPONENTS.get(service) or rhoso_component(service)
+            if component in _AGENT_NOT_EXPECTED or component in covered:
+                continue
+            if _RE_AG_NAME.match(service) and service not in uncovered:
+                uncovered.append(service)
+    return sorted(uncovered)
+
+
+def rhoso_agent_host(namespace):
+    return f"{RHOSO_AGENT_SERVICE}.{namespace}.svc"
+
+
+def fetch_rhoso_agent(namespace):
+    """(validated report or None, state) — state is 'ok', 'absent' (the
+    agent is optional: its Service name does not resolve), 'unreachable'
+    or 'invalid'. The host is built from a namespace the Kubernetes API
+    returned, never from a request."""
+    host = rhoso_agent_host(namespace)
+    try:
+        socket.getaddrinfo(host, RHOSO_AGENT_PORT, type=socket.SOCK_STREAM)
+    except OSError:
+        return None, "absent"
+    try:
+        ctx = node_agent_client_context()  # TLS 1.3, service CA only
+        with socket.create_connection((host, RHOSO_AGENT_PORT), timeout=RHOSO_AGENT_TIMEOUT_S) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as tls:
+                tls.sendall(
+                    f"GET /report HTTP/1.0\r\nHost: {host}\r\nAccept: application/json\r\n\r\n".encode()
+                )
+                raw = b""
+                while len(raw) <= RHOSO_AGENT_MAX_BODY:
+                    chunk = tls.recv(65536)
+                    if not chunk:
+                        break
+                    raw += chunk
+    except (OSError, ssl.SSLError) as exc:
+        sys.stderr.write(f"[rhoso-prober] agent {host}: {type(exc).__name__}: {exc}\n")
+        return None, "unreachable"
+    try:
+        report = validated_service_crypto(json.loads(http_response_body(raw) or b""))
+    except ValueError:
+        report = None
+    return (report, "ok") if report is not None else (None, "invalid")
+
+
+def rhoso_barbican_summary(barbican):
+    """Secret-store facts of one Barbican custom resource (pure). Only
+    store TYPES are read; the names of the Secrets holding keys are not
+    relayed."""
+    meta = barbican.get("metadata") or {}
+    spec = barbican.get("spec") or {}
+    enabled = spec.get("enabledSecretStores")
+    stores = [s for s in enabled if s in _AG_SECRET_STORES] if isinstance(enabled, list) else []
+    default = _v_member(spec.get("globalDefaultSecretStore"), _AG_SECRET_STORES)
+    return {
+        "namespace": meta.get("namespace", ""),
+        "name": meta.get("name", ""),
+        "ready": _condition_true(barbican),
+        "defaultSecretStore": default,
+        "enabledSecretStores": stores or ([default] if default else []),
+        "hsmConfigured": isinstance(spec.get("pkcs11"), dict) and bool(spec.get("pkcs11")),
+    }
+
+
+def rhoso_keystone_summary(keystone):
+    """Key-rotation facts of one KeystoneAPI custom resource (pure)."""
+    meta = keystone.get("metadata") or {}
+    spec = keystone.get("spec") or {}
+
+    def number(value):
+        return value if isinstance(value, int) and not isinstance(value, bool) and 0 < value < 10**6 else None
+
+    return {
+        "namespace": meta.get("namespace", ""),
+        "name": meta.get("name", ""),
+        "fernetRotationDays": number(spec.get("fernetRotationDays")),
+        "fernetMaxActiveKeys": number(spec.get("fernetMaxActiveKeys")),
+    }
 
 
 class RhosoState:
@@ -600,6 +964,10 @@ def rhoso_payload(refresh=False):
         "nodeSets": inventory["nodeSets"],
         "certificates": inventory["certificates"],
         "certificatesState": inventory["certificatesState"],
+        "barbican": inventory["barbican"],
+        "keystoneApi": inventory["keystoneApi"],
+        "serviceCrypto": inventory["serviceCrypto"],
+        "serviceCryptoState": inventory["serviceCryptoState"],
         "scan": scan,
     }
 
@@ -667,6 +1035,9 @@ def selftest():
              "spec": {"ports": [{"port": 53, "protocol": "UDP"}, {"port": 53, "protocol": "TCP"}]}},
             {"metadata": {"name": "openstack-galera"},
              "spec": {"ports": [{"name": "mysql", "port": 3306}]}},
+            {"metadata": {"name": "crypto-dashboard-rhoso-agent",
+                          "labels": {"app.kubernetes.io/part-of": "crypto-dashboard"}},
+             "spec": {"ports": [{"name": "https", "port": 8446}]}},
         ],
         "openstack",
     )
@@ -674,6 +1045,8 @@ def selftest():
           [(t["name"], t["port"]) for t in svc_targets],
           [("dnsmasq-dns", 53), ("openstack-galera", 3306), ("openstack-galera", 4567),
            ("keystone-internal", 5000)])
+    check("the dashboard's own agent Service is not an OpenStack target",
+          any(t["name"].startswith("crypto-dashboard") for t in svc_targets), False)
     check("undeclared extra port is marked",
           [t["declared"] for t in svc_targets if t["port"] == 4567], [False])
     check("target host is the in-cluster DNS name",
@@ -753,6 +1126,94 @@ def selftest():
     check("refresh after cooldown starts", rhoso_should_start(True, False, False, 60), (True, False))
     check("refresh inside cooldown ignored", rhoso_should_start(True, False, False, 5), (False, False))
     check("refresh while running chains", rhoso_should_start(True, False, True, None), (False, True))
+
+    print("=== RHOSO: service-crypto agent relay ===")
+    agent_report = {
+        "schema": 1, "collected": 5.0, "inputs": [{}, {}],
+        "httpd": [
+            {"service": "keystone", "protocols": ["TLSv1.2", "TLSv1.3"],
+             "cipherSuite": "ECDHE+AESGCM:!aNULL", "honorCipherOrder": True, "groups": None,
+             "source": "keystone-config-data", "injected": "x"},
+            {"service": "Bad Service", "protocols": ["TLSv1.3"]},
+            {"service": "nova-api", "protocols": ["TLSv9"], "cipherSuite": "has spaces and://url"},
+        ],
+        "databaseClients": [{"service": "nova-api", "tls": True, "caSet": True, "verifyServerCert": None}],
+        "keystone": {"tokenProvider": {"value": "fernet", "source": "default"},
+                     "passwordHash": {"value": "hunter2", "source": "configured"},
+                     "credentialProvider": {"value": "fernet", "source": "default"},
+                     "tokenExpirationSeconds": 3600},
+        "galera": [{"service": "openstack", "replicationTls": True, "replicationCipher": None,
+                    "replicationCipherSetAtRuntime": True, "clientCipher": "kEECDH:kRSA", "sstSslMode": "REQUIRED"}],
+        "rabbitmq": [{"service": "rabbitmq", "versions": ["TLSv1.2", "TLSv1.3"], "verifyPeer": False,
+                      "requireClientCert": False, "ciphersPinned": False, "interNodeTls": True,
+                      "interNode": {"versions": ["TLSv1.3"], "verifyPeer": True}}],
+        "memcached": [{"service": "memcached", "tlsEnabled": True, "plaintextListener": True}],
+        "sshKeys": [{"source": "nova-migration-ssh-key", "type": "ssh-ed25519"},
+                    {"source": "other", "type": "-----BEGIN PRIVATE"}],
+        "libraries": {"collected": 4.0, "images": [
+            {"image": "reg.io/rhoso/keystone@sha256:aaa", "workloads": ["keystone"], "openssl": "3.0.7",
+             "pythonCryptography": "36.0.1", "mlKemCapable": False},
+            {"image": "reg.io/rhoso/httpd@sha256:bbb", "workloads": ["ceilometer", "BAD NAME"],
+             "openssl": "3.5.5; id", "mlKemCapable": "yes"},
+        ]},
+        "unexpected": {"password": "hunter2"},
+    }
+    sc = validated_service_crypto(agent_report)
+    check("unknown fields and invalid entries dropped",
+          [h["service"] for h in sc["httpd"]], ["keystone", "nova-api"])
+    check("httpd entry reduced to the known fields, component added", sc["httpd"][0],
+          {"service": "keystone", "component": "Keystone", "protocols": ["TLSv1.2", "TLSv1.3"],
+           "cipherSuite": "ECDHE+AESGCM:!aNULL", "honorCipherOrder": True, "groups": None})
+    check("out-of-vocabulary version list and non-cipher text become None",
+          (sc["httpd"][1]["protocols"], sc["httpd"][1]["cipherSuite"]), (None, None))
+    check("out-of-vocabulary choice value becomes None",
+          sc["keystone"]["passwordHash"], {"value": None, "source": "configured"})
+    check("galera runtime-cipher flag relayed",
+          (sc["galera"][0]["replicationTls"], sc["galera"][0]["replicationCipherSetAtRuntime"]), (True, True))
+    check("rabbitmq inter-node block validated", sc["rabbitmq"][0]["interNode"],
+          {"versions": ["TLSv1.3"], "verifyPeer": True, "requireClientCert": None, "ciphersPinned": None})
+    check("ssh key outside the vocabulary -> None", [k["type"] for k in sc["sshKeys"]], ["ssh-ed25519", None])
+    check("library entry: component mapped, bad workload dropped, bad version and flag nulled",
+          (sc["libraries"]["images"][1]["components"], sc["libraries"]["images"][1]["workloads"],
+           sc["libraries"]["images"][1]["openssl"], sc["libraries"]["images"][1]["mlKemCapable"]),
+          (["Telemetry"], ["ceilometer"], None, None))
+    check("nothing injected survives", "hunter2" in json.dumps(sc) or "injected" in json.dumps(sc), False)
+    check("input count only, not the input list", sc["inputCount"], 2)
+    check("wrong schema -> None", validated_service_crypto({"schema": 2}), None)
+    check("non-object -> None", validated_service_crypto(["x"]), None)
+    check("image repository: digest", image_repository("reg.io/a/b@sha256:abc"), "reg.io/a/b")
+    check("image repository: tag", image_repository("reg.io:5000/a/b:v1"), "reg.io:5000/a/b")
+    check("image repository: bare with registry port", image_repository("reg.io:5000/a/b"), "reg.io:5000/a/b")
+    check("stale: same repository, new digest",
+          stale_library_images(sc["libraries"], ["reg.io/rhoso/keystone@sha256:NEW", "reg.io/rhoso/httpd@sha256:bbb"]), 1)
+    check("not stale: unchanged, and images the control plane does not declare are ignored",
+          stale_library_images(sc["libraries"], ["reg.io/rhoso/keystone@sha256:aaa"]), 0)
+    check("control plane images, including per-backend maps",
+          sorted(control_plane_images({"status": {"containerImages": {"a": "i1", "vols": {"nfs": "i2"}, "n": None}}})),
+          ["i1", "i2"])
+    cps_cov = [{"enabledServices": ["keystone", "nova", "galera", "ovn", "dns", "barbican",
+                                    "heat", "telemetry", "rabbitmq", "memcached"]}]
+    cov = {"httpd": [{"component": "Keystone"}, {"component": "Telemetry"}],
+           "databaseClients": [{"component": "Nova"}], "galera": [{}], "rabbitmq": [{}], "memcached": []}
+    check("coverage: a newly enabled service and an unreported one are named; OVN/DNS/Barbican are not",
+          rhoso_agent_coverage(cps_cov, cov), ["heat", "memcached"])
+    check("coverage: nothing enabled -> nothing uncovered", rhoso_agent_coverage([{}], cov), [])
+    check("agent host from the namespace", rhoso_agent_host("openstack"),
+          "crypto-dashboard-rhoso-agent.openstack.svc")
+    b = rhoso_barbican_summary({"metadata": {"namespace": "openstack", "name": "barbican"},
+                                "spec": {"globalDefaultSecretStore": "simple_crypto",
+                                         "simpleCryptoBackendSecret": "osp-secret"}})
+    check("barbican: software store, no HSM, Secret names not relayed",
+          (b["defaultSecretStore"], b["enabledSecretStores"], b["hsmConfigured"], "osp-secret" in json.dumps(b)),
+          ("simple_crypto", ["simple_crypto"], False, False))
+    check("barbican: pkcs11 store with HSM block",
+          rhoso_barbican_summary({"spec": {"enabledSecretStores": ["pkcs11", "bogus"],
+                                           "globalDefaultSecretStore": "pkcs11", "pkcs11": {"x": 1}}})
+          ["hsmConfigured"], True)
+    check("keystone rotation",
+          rhoso_keystone_summary({"metadata": {"name": "keystone"},
+                                  "spec": {"fernetRotationDays": 1, "fernetMaxActiveKeys": 5}}),
+          {"namespace": "", "name": "keystone", "fernetRotationDays": 1, "fernetMaxActiveKeys": 5})
 
     print("")
     if failures:
