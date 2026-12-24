@@ -9,7 +9,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
-    include: ['src/**/*.test.{ts,tsx}'],
+    include: ['src/**/*.test.{ts,tsx}', 'addons/**/src/**/*.test.{ts,tsx}'],
     globals: false,
     // React act() warnings suppressed deliberately: renderHook + fake timers
   },

@@ -1,0 +1,19 @@
+# The add-on registers as its own console plugin. It contributes tabs to
+# the crypto-dashboard page and has no navigation entry of its own. Enable
+# it next to crypto-dashboard in consoles.operator.openshift.io/cluster
+# spec.plugins.
+apiVersion: console.openshift.io/v1
+kind: ConsolePlugin
+metadata:
+  name: crypto-dashboard-rhoso
+  labels:
+    app: crypto-dashboard-rhoso
+spec:
+  displayName: "Cryptography: OpenStack (RHOSO)"
+  backend:
+    type: Service
+    service:
+      name: crypto-dashboard-rhoso
+      namespace: crypto-dashboard
+      port: 9443
+      basePath: /
